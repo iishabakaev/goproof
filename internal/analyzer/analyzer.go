@@ -1,0 +1,132 @@
+// Package analyzer checks GoProof contracts in a typed go/analysis pass.
+package analyzer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"go/token"
+	"go/types"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/iishabakaev/goproof/internal/concrete"
+	"github.com/iishabakaev/goproof/internal/loader"
+	"github.com/iishabakaev/goproof/internal/proof"
+	"github.com/iishabakaev/goproof/internal/report"
+	"github.com/iishabakaev/goproof/internal/targets"
+	"github.com/iishabakaev/goproof/internal/verify"
+	"github.com/iishabakaev/goproof/internal/witness"
+)
+
+// New gives each function its own budget. Zero expires immediately.
+// A nil solve selects local Z3 only when verification needs a query.
+func New(budget time.Duration, solve proof.Solve) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name: "goproof",
+		Doc:  "check contracts in //proof: directives",
+		Run: func(pass *analysis.Pass) (any, error) {
+			input, err := targets.FromPass(pass)
+			if err != nil {
+				return nil, fmt.Errorf("Error: %w", err)
+			}
+			var results []verify.Result
+			for _, f := range input.Functions {
+				if f.Status == targets.Ready {
+					results = append(results, verify.Check(context.Background(), f, budget, solve))
+				}
+			}
+			summary := report.Summarize(input, results)
+			diagnose(pass, summary)
+			return nil, errors.Join(summary.Errors...)
+		},
+	}
+}
+
+func diagnose(pass *analysis.Pass, summary report.Summary) {
+	// FromPass supplies one package. Map physical offsets back into the
+	// driver's file set even when //line changes the apparent filename.
+	files := make(map[string]loader.File)
+	for _, file := range summary.Load.Packages[0].Files {
+		files[file.Name] = file
+	}
+	pos := func(p token.Position) token.Pos {
+		return files[p.Filename].AST.FileStart + token.Pos(p.Offset)
+	}
+	for _, d := range summary.FileInvalid {
+		pass.Reportf(pos(d.Position), "Invalid: %s", d.Message)
+	}
+	for _, f := range summary.Functions {
+		src := f.Function
+		name := pass.Pkg.Name() + "." + src.Decl.Name.Name
+		for _, d := range src.Diagnostics {
+			pass.Reportf(pos(d.Position), "%s %s: %s", f.Status, name, d.Message)
+		}
+		if src.Status != targets.Ready {
+			continue
+		}
+		if f.Status == report.Invalid {
+			// The conjunction failed. No single requires is necessarily wrong.
+			at := src.Decl.Pos()
+			if len(src.Requires) > 0 {
+				at = src.Requires[0].Directive.Pos
+			}
+			pass.Reportf(at, "Invalid %s: %v", name, f.StopReason)
+			continue
+		}
+		// Errors include replay failures even on otherwise settled goals.
+		for _, err := range f.Errors {
+			pass.Reportf(src.Decl.Pos(), "Error %s: %v", name, err)
+		}
+		for _, g := range f.Goals {
+			switch g.Status {
+			case verify.Violated:
+				// One confirmed path suffices. Drivers may discard Related.
+				w := g.Witnesses[0]
+				file := files[w.ConditionPos.Filename]
+				pass.Report(analysis.Diagnostic{
+					Pos:     g.Directive.Pos,
+					Message: violation(name, src.Signature.Results().At(0).Name(), file, w),
+				})
+			case verify.Unknown:
+				pass.Reportf(g.Directive.Pos, "%s %s ensures %s: %v", unknown(g.Reason), name, g.Directive.Expr, g.Reason)
+			}
+		}
+		// A deadline can interrupt a later path after the last goal was refuted.
+		if len(f.Open) == 0 && errors.Is(f.StopReason, context.DeadlineExceeded) {
+			pass.Reportf(src.Decl.Pos(), "Unknown(timeout) %s: %v", name, f.StopReason)
+		}
+	}
+}
+
+func unknown(reason error) string {
+	if errors.Is(reason, context.DeadlineExceeded) {
+		return "Unknown(timeout)"
+	}
+	return "Unknown"
+}
+
+func violation(name, result string, file loader.File, w *witness.Witness) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "Violated %s %s", name, w.Condition)
+	for _, input := range w.Inputs {
+		fmt.Fprintf(&out, " %s=%s", input.Name, value(input.Value))
+	}
+	for _, b := range w.Path.Branches {
+		start, end := b.Cond.Pos()-file.AST.FileStart, b.Cond.End()-file.AST.FileStart
+		cond := strings.Join(strings.Fields(string(file.Source[start:end])), " ")
+		fmt.Fprintf(&out, " (%s)=%t", cond, b.Taken)
+	}
+	fmt.Fprintf(&out, " %s=%s ensures %s return %s", result, value(w.Result), w.ConditionPos, w.ReturnPos)
+	return out.String()
+}
+
+func value(v concrete.Value) string {
+	if v.Kind == types.Bool {
+		return strconv.FormatBool(v.Bool)
+	}
+	return strconv.FormatInt(v.Int, 10)
+}

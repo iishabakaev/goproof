@@ -1,0 +1,236 @@
+package analyzer
+
+import (
+	"context"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/iishabakaev/goproof/internal/proof"
+	"github.com/iishabakaev/goproof/internal/solver"
+)
+
+func check(t *testing.T, a *analysis.Analyzer, src string, want ...string) {
+	t.Helper()
+	if err := analysis.Validate([]*analysis.Analyzer{a}); err != nil || a.Name != "goproof" {
+		t.Fatalf("analyzer %q: %v", a.Name, err)
+	}
+	fs := token.NewFileSet()
+	fs.AddFile("other.go", -1, 200) // positions are not raw byte offsets
+	tree, err := parser.ParseFile(fs, "p.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := &analysis.Pass{
+		Analyzer: a, Fset: fs, Files: []*ast.File{tree}, TypesSizes: types.SizesFor("gc", "amd64"),
+		TypesInfo: &types.Info{
+			Defs: make(map[*ast.Ident]types.Object), Uses: make(map[*ast.Ident]types.Object),
+			Types: make(map[ast.Expr]types.TypeAndValue),
+		},
+		ReadFile: func(name string) ([]byte, error) {
+			if name != "p.go" {
+				return nil, os.ErrNotExist
+			}
+			return []byte(src), nil
+		},
+	}
+	cfg := types.Config{Sizes: pass.TypesSizes}
+	pass.Pkg, err = cfg.Check("example.org/p", fs, pass.Files, pass.TypesInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	pass.Report = func(d analysis.Diagnostic) {
+		if len(d.Related) != 0 || strings.ContainsAny(d.Message, "\r\n") {
+			t.Errorf("expected a standalone, single-line diagnostic: %+v", d)
+		}
+		got = append(got, fs.PositionFor(d.Pos, false).String()+": "+d.Message)
+	}
+	if result, err := a.Run(pass); err != nil || result != nil {
+		t.Fatalf("Run = %v, %v", result, err)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if len(got) != len(want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	for i, prefix := range want {
+		if !strings.HasPrefix(got[i], prefix) {
+			t.Errorf("got %q, want prefix %q", got[i], prefix)
+		}
+	}
+}
+
+const identity = "//proof:ensures r == x\nfunc F(x bool) (r bool) { return x }\n"
+
+func TestWithoutZ3(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, tc := range []struct {
+		name, body string
+		budget     time.Duration
+		want       []string
+	}{
+		{"NoTargets", "const X = 0", time.Second, nil},
+		{"Skipped", "func F() {}", time.Second, nil},
+		{"orphan", "//proof:ensures true\n\nfunc F() {}", time.Second,
+			[]string{"p.go:3:1: Invalid: директива должна находиться"}},
+		{"missing ensures", "//proof:requires x\nfunc F(x bool) {}", time.Second,
+			[]string{"p.go:3:1: Invalid p.F: нужно хотя бы одно ensures"}},
+		{"invalid token", "//proof:ensures я == bad\nfunc F(я int) (r int) { return я }", time.Second,
+			[]string{"p.go:3:23: Invalid p.F: unknown name \"bad\""}},
+		{"unsupported", "//proof:ensures true\nfunc F() (r int) {\n\treturn 4 / 2\n}", time.Second,
+			[]string{"p.go:5:11: Unknown p.F: недопустимый бинарный оператор /"}},
+		{"zero budget", identity, 0,
+			[]string{"p.go:3:1: Unknown(timeout) p.F ensures r == x: context deadline exceeded"}},
+		{"missing solver", identity, time.Second,
+			[]string{"p.go:4:1: Error p.F: preconditions: z3:"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check(t, New(tc.budget, nil), "package p\n//line virtual.go:90:1\n"+tc.body, tc.want...)
+		})
+	}
+}
+
+func TestIncompletePass(t *testing.T) {
+	result, err := New(time.Second, nil).Run(&analysis.Pass{})
+	if result != nil || err == nil || !strings.Contains(err.Error(), "incomplete typed package") {
+		t.Fatalf("Run = %v, %v", result, err)
+	}
+}
+
+func model(x, r bool) solver.Result {
+	return solver.Result{Status: solver.Sat, Values: map[string]solver.Value{
+		"arg0": {Bool: x}, "out": {Bool: r},
+	}}
+}
+
+func TestDiagnostics(t *testing.T) {
+	sat := solver.Result{Status: solver.Sat}
+	closed := solver.Result{Status: solver.Unsat}
+	open := solver.Result{Status: solver.Unknown, Reason: "resource limit"}
+	const body = `func F(x bool) (r bool) {
+	if x { return true }
+	return false
+}
+`
+	const violation = "p.go:2:1: Violated p.F false x=true (x)=true r=true ensures p.go:2:1 return p.go:4:9"
+	for _, tc := range []struct {
+		name, src string
+		replies   []solver.Result
+		want      []string
+	}{
+		{"Proven and Skipped", identity + "func Skip() {}",
+			[]solver.Result{sat, closed, closed}, nil},
+		{"contradiction", "//proof:requires x\n//proof:requires !x\n" + identity,
+			[]solver.Result{closed}, []string{"p.go:2:1: Invalid p.F: unsatisfiable preconditions"}},
+		{"unknown preconditions", identity, []solver.Result{open},
+			[]string{"p.go:2:1: Unknown p.F ensures r == x: preconditions: resource limit"}},
+		{"false witness", identity, []solver.Result{sat, closed, model(true, false)},
+			[]string{"p.go:3:1: Error p.F: claimed result"}},
+		{"one report for two witnesses", "//proof:ensures false\n" + body,
+			[]solver.Result{sat, closed, model(true, true), model(false, false)}, []string{violation}},
+		{"two goals at one return", "//proof:ensures !x\n//proof:ensures !r\n" + body,
+			[]solver.Result{sat, closed, model(true, true), closed, model(true, true), closed},
+			[]string{"p.go:2:1: Violated p.F !x x=true (x)=true r=true ensures p.go:2:1 return p.go:5:9",
+				"p.go:3:1: Violated p.F !r x=true (x)=true r=true ensures p.go:3:1 return p.go:5:9"}},
+		{"failed replay on another path", "//proof:ensures false\n" + body,
+			[]solver.Result{sat, closed, model(true, true), model(false, true)},
+			[]string{violation, "p.go:3:1: Error p.F: claimed result"}},
+		{"open goal and solver failure", "//proof:ensures x\n//proof:ensures r == x\n//proof:ensures true\n" + body,
+			[]solver.Result{sat, closed, closed, model(false, false), open, closed, {Status: solver.Error}},
+			[]string{"p.go:2:1: Violated p.F x x=false (x)=false r=false ensures p.go:2:1 return p.go:7:2",
+				"p.go:3:1: Unknown p.F ensures r == x: resource limit", "p.go:5:1: Error p.F: violation: broken protocol"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := 0
+			solve := func(_ context.Context, q proof.Query) (solver.Result, error) {
+				if i >= len(tc.replies) {
+					t.Fatalf("unexpected query %s", q.Kind)
+				}
+				answer := tc.replies[i]
+				i++
+				if answer.Status == solver.Error {
+					return answer, errors.New("broken protocol")
+				}
+				return answer, nil
+			}
+			check(t, New(time.Second, solve), "package p\n"+tc.src, tc.want...)
+			if i != len(tc.replies) {
+				t.Errorf("got %d queries, want %d", i, len(tc.replies))
+			}
+		})
+	}
+}
+
+func TestFunctionBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Three queries fit. The fourth times out, and F gets a fresh budget.
+		solve := func(ctx context.Context, q proof.Query) (solver.Result, error) {
+			select {
+			case <-ctx.Done():
+				return solver.Result{}, ctx.Err()
+			case <-time.After(time.Second):
+			}
+			if q.Kind == proof.Preconditions {
+				return solver.Result{Status: solver.Sat}, nil
+			}
+			if q.Goal.Function == "G" {
+				return model(true, true), nil
+			}
+			return solver.Result{Status: solver.Unsat}, nil
+		}
+		a := New(3500*time.Millisecond, solve)
+		check(t, a, `package p
+//proof:ensures !r
+//proof:ensures r == x
+func G(x bool) (r bool) { return x }
+`+identity,
+			"p.go:2:1: Violated p.G !r x=true r=true ensures p.go:2:1 return p.go:4:27",
+			"p.go:3:1: Unknown(timeout) p.G ensures r == x: context deadline exceeded")
+
+		// With one refuted goal the deadline on its second path still matters.
+		check(t, a, `package p
+//proof:ensures !r
+func G(x bool) (r bool) {
+	if x { return true }
+	return false
+}`,
+			"p.go:2:1: Violated p.G !r x=true (x)=true r=true ensures p.go:2:1 return p.go:4:9",
+			"p.go:3:1: Unknown(timeout) p.G: context deadline exceeded")
+	})
+}
+
+func TestZ3Allocate(t *testing.T) {
+	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
+		t.Skip("requires real Z3")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile("../../examples/allocate/allocate.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the physical line numbers and force the same witness on both goals.
+	fixed := strings.NewReplacer(
+		"\n\n", "\n//line virtual.go:100:1\n",
+		"used >= 0", "used == 8", "limit >= used", "limit == 10", "amount >= 0", "amount == 5",
+	).Replace(string(src))
+	broken := strings.Replace(fixed, "return used\n", "return used + amount\n", 1)
+	a := New(30*time.Second, nil)
+	check(t, a, string(src))
+	check(t, a, broken,
+		"p.go:8:1: Violated allocate.Allocate result <= limit used=8 limit=10 amount=5 (amount > limit-used)=true result=13 ensures p.go:8:1 return p.go:14:3",
+		"p.go:11:1: Violated allocate.Allocate amount <= limit-used || result == used used=8 limit=10 amount=5 (amount > limit-used)=true result=13 ensures p.go:11:1 return p.go:14:3")
+	check(t, a, fixed)
+}

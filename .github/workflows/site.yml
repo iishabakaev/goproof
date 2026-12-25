@@ -1,0 +1,58 @@
+name: Site
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      publish: ${{ steps.source.outputs.publish }}
+    steps:
+      # В выражениях Actions сравнение строк не различает main и Main.
+      - id: source
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.14.0'
+          enable-cache: false
+      - name: Сборка и проверка сайта под /goproof/
+        run: |
+          uv venv --python 3.13.9 site/.venv
+          uv pip install --python site/.venv/bin/python -r site/requirements.txt
+          site/.venv/bin/python site/test_workflow.py -v
+          site/.venv/bin/mkdocs build -f site/mkdocs.yml
+          site/.venv/bin/python site/check.py
+          site/.venv/bin/python site/test_check.py -v
+      - uses: actions/upload-pages-artifact@v4
+        if: steps.source.outputs.publish == 'true'
+        with:
+          path: public/goproof
+
+  deploy:
+    needs: build
+    if: needs.build.result == 'success' && needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

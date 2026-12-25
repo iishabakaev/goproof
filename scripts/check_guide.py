@@ -1,0 +1,303 @@
+"""Run from the root with python3 scripts/check_guide.py.
+
+Use a trusted checkout. Each page gets a disposable module, not a sandbox.
+Have Go 1.27.5, Z3 5.4.1, Python 3 with venv and pip, Git and POSIX tools
+on PATH. The quickstart and plugin build need network access.
+"""
+
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+# Independent of the markers. Keep commands exclusively in Markdown.
+PAGES = {
+    "README.md": {"allocate": "proven4"},
+    "docs/guide/quickstart.md": {
+        "tools": "ok",
+        "prepare": "ok",
+        "original": "proven4",
+        "mutate": "ok",
+        "broken": "violation",
+        "restrict": "ok",
+        "pinned": "violation-pinned",
+        "regression": "test-failure",
+        "restore": "ok",
+        "fixed": "proven4",
+    },
+    "docs/guide/contracts.md": {
+        "prepare-width": "ok",
+        "overflow32": "overflow32",
+        "same-input64": "proven4-64",
+    },
+    "docs/guide/cli.md": {
+        "build-cli": "ok",
+        "help": "help",
+        "linux386": "proven4-32",
+        "linuxamd64": "proven4-64",
+        "timeout": "timeout4",
+        "mixed": "mixed-pass",
+        "no-targets": "no-targets",
+        "missing-z3": "missing-z3",
+    },
+    "docs/guide/golangci-lint.md": {
+        "build-plugin": "lint-version",
+        "prepare-module": "ok",
+        "lint-clean": "lint-clean",
+        "break-quota": "ok",
+        "lint-broken": "lint-violations",
+        "restore-quota": "ok",
+        "prove-quota": "proven4",
+        "remove-contracts": "ok",
+        "lint-plain": "lint-clean",
+        "prove-plain": "no-targets",
+    },
+}
+EXITS = {
+    "violation": 1,
+    "violation-pinned": 1,
+    "test-failure": 1,
+    "overflow32": 1,
+    "lint-violations": 1,
+    "timeout4": 2,
+    "no-targets": 2,
+    "missing-z3": 3,
+}
+
+
+def blocks(page, text):
+    lines = iter(enumerate(text.splitlines(), 1))
+    for number, line in lines:
+        opening = re.match(r"^ {0,3}([~]{3,}|`{3,})", line)
+        if not opening:
+            continue
+        fence = opening[1]
+        closing = re.compile(r" {0,3}" + fence + fence[0] + r"*\s*")
+        body = []
+        for _, row in lines:
+            if closing.fullmatch(row):
+                break
+            body.append(row)
+        else:
+            raise ValueError(f"{page}:{number}: unclosed fence {body[:1]}")
+        if line != "```sh" or not body or not body[0].startswith("# check"):
+            continue
+        marker = re.fullmatch(r"# check ([\w-]+) exit=([0-9]+) expect=([\w-]+)", body[0])
+        command = "\n".join(body[1:])
+        if not marker or not command.strip():
+            raise ValueError(f"{page}:{number}: invalid block {body[0]}")
+        yield marker[1], int(marker[2]), marker[3], command
+
+
+def read_plan(root):
+    plan = {}
+    pages = dict(PAGES)
+    for path in sorted((root / "docs/guide").rglob("*.md")):
+        pages.setdefault(str(path.relative_to(root)), {})
+    for page, required in pages.items():
+        steps = list(blocks(page, (root / page).read_text()))
+        found = [(name, kind) for name, _, kind, _ in steps]
+        if found != list(required.items()):
+            raise ValueError(f"{page}: expected {list(required.items())}, actual {found}")
+        if steps:
+            plan[page] = steps
+    if not plan:
+        raise ValueError("no examples")
+    return plan
+
+
+REQUIRES = ("used >= 0", "limit >= used", "amount >= 0")
+GOALS = (
+    "result <= limit",
+    "result >= used",
+    "amount > limit-used || result == used+amount",
+    "amount <= limit-used || result == used",
+)
+
+
+def require(output, *parts):
+    for part in parts:
+        if part not in output:
+            raise ValueError(f"missing {part!r}")
+
+
+def check_report(name, kind, output):
+    assumptions = REQUIRES
+    statuses = ["Proven"] * 4
+    if name in ("original", "broken", "pinned", "fixed"):
+        require(output, 'patterns=["./demo"]', "budget/function=1m0s\n")
+    elif name == "prove-quota":
+        require(output, 'patterns=["."]', "package example.org/quota\n")
+    elif name == "allocate":
+        require(output, 'patterns=["./examples/allocate"]')
+    if name in ("overflow32", "same-input64"):
+        assumptions = ("used == 2147483647", "limit == 2147483647", "amount == 1")
+    if kind == "violation-pinned":
+        assumptions = ("used == 8", "limit == 10", "amount == 5")
+    if kind in ("overflow32", "proven4-32", "proven4-64"):
+        target = "amd64 int=64" if kind == "proven4-64" else "386 int=32"
+        package = "./examples/allocate" if assumptions == REQUIRES else "./width"
+        require(
+            output,
+            f"GOOS=linux GOARCH={target} cgo=false",
+            f'tags=["demo"] patterns=["{package}"]',
+            "budget/function=1m0s\n",
+        )
+    if kind.startswith("violation"):
+        statuses = [
+            "Violated",
+            "Violated" if kind == "violation" else "Proven",
+            "Proven",
+            "Violated",
+        ]
+    elif kind == "overflow32":
+        statuses = ["Proven", "Violated", "Proven", "Violated"]
+    elif kind == "timeout4":
+        statuses = ["Unknown(timeout)"] * 4
+
+    expected = [
+        f"allocate.go:{i}:1: allocate.Allocate requires {expr}"
+        for i, expr in enumerate(assumptions, 5)
+    ]
+    for i, (status, goal) in enumerate(zip(statuses, GOALS), 8):
+        line = f"allocate.go:{i}:1: {status} allocate.Allocate ensures {goal}"
+        if kind == "timeout4":
+            line += " (open): context deadline exceeded"
+        expected.append(line)
+        if status == "Violated":
+            check_witness(output, line, i, goal, kind)
+    actual = [
+        row.split("/")[-1]
+        for row in output.splitlines()
+        if " allocate.Allocate requires " in row or " allocate.Allocate ensures " in row
+    ]
+    if actual != expected:
+        raise ValueError(f"expected {expected}, actual {actual}")
+
+    summary = "Violated" if "Violated" in statuses else "Proven"
+    if kind == "timeout4":
+        require(output, "summary: Unknown functions=1 open=4 incomplete=true")
+    else:
+        require(output, f"summary: {summary} functions=1 open=0 incomplete=false")
+
+
+def check_witness(output, line, i, goal, kind):
+    ret, branch = "14:3", "amount > limit-used: true"
+    inputs, result = r"used=\d+ limit=\d+ amount=\d+", r"-?\d+"
+    if kind == "violation-pinned":
+        inputs, result = "used=8 limit=10 amount=5", "13"
+    elif kind == "overflow32":
+        ret, branch = "17:2", "used+amount > limit: false"
+        inputs, result = "used=2147483647 limit=2147483647 amount=1", "-2147483648"
+    pattern = (
+        re.escape(line) + rf"\n  .*/allocate\.go:{ret}: Violated allocate\.Allocate"
+        rf"\n    .*/allocate\.go:{i}:1: {re.escape(goal)}"
+        rf"\n    {inputs}\n    {re.escape(branch)}\n    result={result}\n"
+    )
+    if not re.search(pattern, output):
+        raise ValueError(f"missing witness at {ret} for {line}")
+
+
+def check_output(root, name, kind, output):
+    if name == "restore":
+        if (root / "demo/allocate.go").read_bytes() != (
+            root / "examples/allocate/allocate.go"
+        ).read_bytes():
+            raise ValueError("demo/allocate.go was not restored")
+        if not re.search(r"^ok\s+github\.com/iishabakaev/goproof/demo\s+[0-9.]+s$", output, re.M):
+            raise ValueError("missing successful demo test")
+    elif kind == "ok":
+        return
+    elif kind == "help":
+        require(
+            output,
+            "Usage: goproof [flags] [package-pattern ...]",
+            "-timeout duration",
+            "-tags string",
+        )
+    elif kind == "mixed-pass":
+        require(output, "--- PASS: TestFailureSolverOutcomes/violation_then_timeout (")
+    elif kind == "no-targets":
+        require(output, ": Skipped open=0", "summary: NoTargets ", "open=0 incomplete=false")
+        if name == "prove-plain":
+            require(output, "package example.org/quota\n", "function allocate.Allocate: Skipped")
+        else:
+            require(output, 'patterns=["./cmd/goproof"]')
+    elif kind == "missing-z3":
+        require(
+            output,
+            'preconditions: z3: exec: "z3": executable file not found',
+            "summary: Error functions=1 open=0 incomplete=true",
+        )
+    elif kind == "test-failure":
+        require(output, "--- FAIL: TestAllocate ", "Allocate(8, 10, 5) = 13, want 8")
+    elif kind == "lint-version":
+        if not re.search(r"version v2\.16\.0-custom-gcl-\S+", output):
+            raise ValueError("missing custom linter version")
+    elif kind == "lint-clean":
+        if output.strip() != "0 issues.":
+            raise ValueError("expected 0 issues")
+    elif kind == "lint-violations":
+        output = output.replace(f"{root}/quota/", "")
+        require(output, "2 issues:\n* goproof: 2\n")
+        for i in (8, 11):
+            pos = f"allocate.go:{i}:1"
+            require(
+                output,
+                f"{pos}: Violated allocate.Allocate {GOALS[i - 8]} "
+                "used=8 limit=10 amount=5 (amount > limit-used)=true result=13 "
+                f"ensures {pos} return allocate.go:14:3 (goproof)",
+            )
+    else:
+        check_report(name, kind, output)
+
+
+def copy_module(src, dest):
+    for file in ("go.mod", "go.sum"):
+        shutil.copyfile(src / file, dest / file)
+    for directory in ("cmd", "internal", "examples", "plugin"):
+        shutil.copytree(
+            src / directory, dest / directory, ignore=shutil.ignore_patterns("custom-gcl")
+        )
+
+
+def main():
+    count = 0
+    try:
+        for page, steps in read_plan(Path.cwd()).items():
+            with TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                copy_module(Path.cwd(), root)
+                for name, code, kind, command in steps:
+                    run = subprocess.run(
+                        ["sh", "-ec", command],
+                        cwd=root,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    )
+                    count += 1
+                    try:
+                        check_output(root, name, kind, run.stdout)
+                        actual = kind
+                    except (ValueError, OSError) as exc:
+                        actual = str(exc)
+                    print(
+                        f"{page} {name} expected={code}/{kind} actual={run.returncode}/{actual}",
+                        flush=True,
+                    )
+                    if code != run.returncode or code != EXITS.get(kind, 0) or actual != kind:
+                        print(run.stdout, file=sys.stderr)
+                        return 1
+        return 0
+    except (ValueError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    finally:
+        print(f"examples run: {count}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

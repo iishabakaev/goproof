@@ -1,0 +1,18 @@
+version: "2"
+run:
+  tests: false
+linters:
+  default: none
+  enable: [goproof]
+  settings:
+    custom:
+      goproof:
+        type: module
+        settings:
+          budget: 30s
+  exclusions:
+    generated: disable
+issues:
+  uniq-by-line: false
+  max-issues-per-linter: 0
+  max-same-issues: 0

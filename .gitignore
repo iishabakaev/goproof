@@ -1,0 +1,32 @@
+# Local planning, reviews and agent instructions
+/AGENTS.md
+/docs/SPEC.md
+/docs/tasks/
+/docs/reviews/
+/docs/decisions/
+/docs/experiments/
+
+# Builds, tests and documentation
+/goproof
+/goproof.exe
+/public/
+*.test
+/coverage.out
+/coverage.html
+.venv/
+__pycache__/
+*.pyc
+
+# Scratch modules and packages created by the guide
+/demo/
+/width/
+/quota/
+/allocate-demo.*/
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/

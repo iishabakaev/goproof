@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page.title | e }} · GoProof</title>
+  <link rel="stylesheet" href="{{ 'site.css' | url }}">
+</head>
+<body>
+  <header>
+    <nav aria-label="Main">
+      {% for item in nav.pages %}
+      <a href="{{ item.url | url }}"{% if item == page %} aria-current="page"{% endif %}>{{ item.title | e }}</a>
+      {% endfor %}
+      <a href="{{ config.repo_url }}">GitHub</a>
+    </nav>
+  </header>
+  <main class="{{ 'landing' if page.is_homepage else 'guide' }}">
+    {{ page.content }}
+  </main>
+</body>
+</html>

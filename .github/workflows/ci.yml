@@ -1,0 +1,63 @@
+name: GoProof
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+      # Локально из корня с Go 1.27.5, Python 3 с venv и jq повторите блок run.
+      - name: Сборка, тесты CLI и проверка Allocate
+        run: |
+          # setup-go принимает строки Proven с позицией в исходнике за ошибки компиляции.
+          echo '::remove-matcher owner=go::'
+          venv=$(mktemp -d)
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install --only-binary=:all: z3-solver==5.4.1.0
+          PATH="$venv/bin:$PATH" bash scripts/ci.sh
+
+  plugin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+      - name: Анализатор, локальный плагин и кеш
+        run: |
+          # Тесты печатают ожидаемую диагностику на заведомо ошибочном коде.
+          echo '::remove-matcher owner=go::'
+          venv=$(mktemp -d)
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install --only-binary=:all: z3-solver==5.4.1.0
+          PATH="$venv/bin:$PATH" bash scripts/ci-plugin.sh
+
+  guide:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+      - name: Примеры README и руководства
+        run: |
+          venv=$(mktemp -d)
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install --only-binary=:all: z3-solver==5.4.1.0
+          PATH="$venv/bin:$PATH" python3 scripts/check_guide.py

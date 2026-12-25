@@ -1,0 +1,16 @@
+site_name: GoProof
+repo_url: https://github.com/iishabakaev/goproof
+docs_dir: ../docs
+site_dir: ../public/goproof
+strict: true
+plugins: []
+hooks:
+  - build.py
+theme:
+  name: null
+  custom_dir: theme
+validation:
+  links:
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
