@@ -22,7 +22,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(deploy["environment"], {
             "name": "github-pages", "url": "${{ steps.deployment.outputs.page_url }}",
         })
-        self.assertEqual(deploy["steps"], [{"id": "deployment", "uses": "actions/deploy-pages@v4"}])
+        self.assertEqual(deploy["steps"], [{"id": "deployment", "uses": "actions/deploy-pages@v5"}])
         check, upload = build["steps"][-2:]
         self.assertNotIn("if", check)
         self.assertNotIn("continue-on-error", check)
@@ -31,7 +31,7 @@ class WorkflowTest(unittest.TestCase):
             "site/.venv/bin/python site/check.py",
             "site/.venv/bin/python site/test_check.py -v",
         ])
-        self.assertEqual(upload["uses"], "actions/upload-pages-artifact@v4")
+        self.assertEqual(upload["uses"], "actions/upload-pages-artifact@v5")
         self.assertEqual(upload["with"], {"path": "public/goproof"})
 
     def test_dispatch(self):

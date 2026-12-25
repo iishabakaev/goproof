@@ -4,6 +4,7 @@ GoProof checks Go functions against contracts in `//proof:` comments. For each
 `ensures` line it checks every return path on the selected target and reports
 a proof, a confirmed counterexample, or why the check could not finish.
 
+[Documentation site](https://iishabakaev.github.io/goproof/) ·
 [User guide](docs/guide/README.md) · [Quickstart](docs/guide/quickstart.md) ·
 [Contracts](docs/guide/contracts.md) · [CLI](docs/guide/cli.md) ·
 [golangci-lint plugin](docs/guide/golangci-lint.md)
