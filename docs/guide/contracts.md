@@ -19,6 +19,10 @@ source line separates it. Use the exact case and prefix shown above, with
 a space or tab after the keyword. Write one Boolean expression on the rest
 of the line, without a trailing comment.
 
+Both LF and CRLF line endings are valid. A carriage return (`\r`) anywhere
+else in a directive makes the entire function's contract `Invalid`. GoProof
+reports the byte position of the first such character in the directive.
+
 | Directive | Names in scope | If omitted |
 | --- | --- | --- |
 | `//proof:requires` | Named parameters at entry | All inputs of the declared types are allowed. |

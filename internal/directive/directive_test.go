@@ -120,3 +120,43 @@ func Broken(){
 		t.Fatalf("%v %v", contracts, bad)
 	}
 }
+
+func TestDirectiveBytes(t *testing.T) {
+	for _, end := range []string{"\n", "\r\n"} {
+		prefix := "package p" + end + "//line fake.go:90" + end + "// обычный\r текст" + end
+		suffix := end + "func F() {}"
+		const valid = "\t//proof:ensures\tя == 10"
+		fs, file, contracts, bad := scanSource(t, prefix+valid+suffix)
+		ds := contracts[file.Decls[0].(*ast.FuncDecl)]
+		if len(bad) != 0 || len(ds) != 1 || ds[0].Expr != "я == 10" || fs.PositionFor(ds[0].ExprPos, false).Column != 18 {
+			t.Fatalf("%q: %v %v", end, ds, bad)
+		}
+		for _, line := range []string{
+			"//proof:ensures r == 1\r0",
+			"//proof:ensures r == \rmissing",
+			"//pro\rof:ensures true",
+			"//proof:en\rsures true",
+			"//proof:ensures na\rme",
+			"\t//proof:ensures\tя =\r= 1\r0",
+		} {
+			fs, file, contracts, bad := scanSource(t, prefix+line+suffix)
+			if len(contracts) != 0 || len(bad) != 1 || bad[0].Func != file.Decls[0] {
+				t.Fatalf("%q: %v %v", line, contracts, bad)
+			}
+			pos := fs.PositionFor(bad[0].Pos, false)
+			if pos.Line != 4 || pos.Column != strings.IndexByte(line, '\r')+1 {
+				t.Fatalf("%q: %v", line, pos)
+			}
+		}
+	}
+	for _, tail := range []string{"", "\r"} {
+		fs, _, _, bad := scanSource(t, "package p\n//proof:ensures true"+tail)
+		want := 1 // Без func директива оторвана.
+		if tail != "" {
+			want = 21
+		}
+		if len(bad) != 1 || fs.PositionFor(bad[0].Pos, false).Column != want {
+			t.Fatalf("%q: %v", tail, bad)
+		}
+	}
+}
