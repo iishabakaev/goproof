@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/iishabakaev/goproof/internal/loader"
+	"github.com/iishabakaev/goproof/internal/proof"
+	"github.com/iishabakaev/goproof/internal/solver"
 	"github.com/iishabakaev/goproof/internal/targets"
 	"github.com/iishabakaev/goproof/internal/verify"
 	"github.com/iishabakaev/goproof/internal/witness"
@@ -212,5 +214,39 @@ func TestIncompleteResults(t *testing.T) {
 				t.Fatal(s)
 			}
 		})
+	}
+}
+
+func TestSolverMetadata(t *testing.T) {
+	in := collect(t, map[string]string{"f.go": `package p
+//proof:ensures !r
+//proof:ensures r
+func F() (r bool) { return true }
+//proof:ensures r
+func G() (r bool) { return true }`})
+	calls := 0
+	solve := func(_ context.Context, q proof.Query) (solver.Result, error) {
+		calls++
+		a := solver.Result{Status: solver.Unsat, Version: "first"}
+		if calls >= 4 {
+			a.Version = "second"
+		}
+		if q.Kind == proof.Preconditions {
+			a.Status = solver.Sat
+		} else if calls == 3 {
+			a.Status = solver.Sat
+			a.Values = map[string]solver.Value{"out": {Bool: true}}
+		}
+		return a, nil
+	}
+	var results []verify.Result
+	for _, f := range in.Functions {
+		results = append(results, verify.Check(t.Context(), f, time.Second, solve))
+	}
+	s := Summarize(in, results)
+	if calls != 7 || s.Status != Error || !s.Incomplete || s.ExitCode() != 3 ||
+		s.Functions[0].Status != Error || len(s.Functions[0].Result.Goals[0].Witnesses) != 1 ||
+		s.Functions[1].Status != Proven || s.Functions[1].Result.Version != "second" {
+		t.Fatalf("calls %d, summary %+v", calls, s)
 	}
 }
