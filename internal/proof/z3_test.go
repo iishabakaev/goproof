@@ -140,3 +140,36 @@ func F(ok bool, x int)(r int){ return x+1 }
 		})
 	}
 }
+
+// Both histories reach the same final return. Drop just the x && !y
+// history, leaving that return and the early return in the traversal.
+func TestZ3ContinuationGap(t *testing.T) {
+	const src = `package p
+//proof:ensures r == x
+func F(x,y bool)(r bool){
+ if x { if y { return true } }
+ return x
+}`
+	omit := func(ctx context.Context, f targets.Function, visit func(paths.Path) error) error {
+		return paths.Walk(ctx, f, func(p paths.Path) error {
+			if len(p.Branches) == 2 && !p.Branches[1].Taken {
+				return nil
+			}
+			return visit(p)
+		})
+	}
+	for _, arch := range []string{"386", "amd64"} {
+		t.Run(arch, func(t *testing.T) {
+			f := load(t, arch, src)
+			var calls []Kind
+			solve := func(ctx context.Context, q Query) (solver.Result, error) {
+				calls = append(calls, q.Kind)
+				return solver.Query(ctx, q.Formula, q.Variables)
+			}
+			r := check(z3Context(t), f, solve, func(Pair) { t.Fatal("checked a goal with incomplete coverage") }, omit)
+			if r.Status != Error || r.Reason == nil || r.Reason.Error() != "proof: return paths do not cover preconditions" || !slices.Equal(calls, []Kind{Preconditions, Coverage}) {
+				t.Fatal(calls, r)
+			}
+		})
+	}
+}
