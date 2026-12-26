@@ -12,8 +12,28 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/iishabakaev/goproof/internal/report"
+	"github.com/iishabakaev/goproof"
+	"github.com/iishabakaev/goproof/report"
 )
+
+func TestLibraryJSON(t *testing.T) {
+	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
+		t.Skip("requires real Z3")
+	}
+	const pattern = "../../examples/allocate"
+	doc, err := goproof.Check(t.Context(), goproof.Config{}, pattern)
+	if err != nil || !doc.Proven() {
+		t.Fatalf("Check returned %+v, %v", doc, err)
+	}
+	want, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr strings.Builder
+	if code := run([]string{"-json", pattern}, &out, &stderr); code != 0 || stderr.Len() != 0 || out.String() != string(want)+"\n" {
+		t.Fatalf("CLI exit %d: %s%s\nAPI: %s", code, stderr.String(), out.String(), want)
+	}
+}
 
 func decodeReport(t *testing.T, out string) report.Document {
 	t.Helper()
@@ -114,9 +134,9 @@ func F(я T) (ok bool) {
 		t.Fatal(d)
 	}
 	f := d.Packages[0].Functions[0]
-	want := []report.JSONDiagnostic{
-		{Message: signature, Pos: &report.JSONPosition{File: "p.go", Line: 6, Byte: 11}},
-		{Message: call, Pos: &report.JSONPosition{File: "p.go", Line: 8, Byte: 13}},
+	want := []report.Diagnostic{
+		{Message: signature, Pos: &report.Position{File: "p.go", Line: 6, Byte: 11}},
+		{Message: call, Pos: &report.Position{File: "p.go", Line: 8, Byte: 13}},
 	}
 	if f.Status != report.Unknown || len(f.Goals) != 2 || !reflect.DeepEqual(f.Diagnostics, want) {
 		t.Fatal(f)
@@ -180,20 +200,20 @@ func TestJSONSolverQueries(t *testing.T) {
 	}
 	_, textCount := queries("text")
 	out, jsonCount := queries("json", "-json")
-	t.Logf("Z3 queries: text=%d json=%d", textCount, jsonCount)
+	t.Logf("Z3 processes: text=%d json=%d", textCount, jsonCount)
 	d := decodeReport(t, out)
 	f := d.Packages[0].Functions[0]
-	if textCount == 0 || textCount != jsonCount || d.Solver.Version == nil || d.Status != report.Proven || len(f.Requires) != 3 || len(f.Goals) != 4 || d.Counts.ByStatus[report.Proven] != 4 {
+	if textCount != 1 || textCount != jsonCount || d.Solver.Version == nil || d.Status != report.Proven || len(f.Requires) != 3 || len(f.Goals) != 4 || d.Counts.ByStatus[report.Proven] != 4 {
 		t.Fatal(out)
 	}
 	for line := 5; line <= 11; line++ {
-		var pos report.JSONPosition
+		var pos report.Position
 		if line < 8 {
 			pos = f.Requires[line-5].Pos
 		} else {
 			pos = f.Goals[line-8].Pos
 		}
-		if pos != (report.JSONPosition{File: "allocate.go", Line: line, Byte: 1}) {
+		if pos != (report.Position{File: "allocate.go", Line: line, Byte: 1}) {
 			t.Fatal(out)
 		}
 	}

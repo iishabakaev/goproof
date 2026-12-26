@@ -168,7 +168,7 @@ func (p packageScope) add(fn JSONFunction, methods map[[2]string]bool, previous 
 		if g.Status != Proven {
 			return fmt.Errorf("goal %s", g.Status)
 		}
-		if err := add(contract.Ensures, g.JSONCondition, f.ensures); err != nil {
+		if err := add(contract.Ensures, g.Condition, f.ensures); err != nil {
 			return err
 		}
 	}

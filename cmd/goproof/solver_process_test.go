@@ -37,11 +37,14 @@ func Defect(x bool) (r bool) {
 		goal, summary      string
 	}{
 		{"deadline", checked, "hold", 1, 2, timeout, "Unknown"},
-		{"stable", checked, "stable", 3, 0, "Proven p.Checked ensures r == x", "Proven"},
-		{"coverage", checked, "coverage", 2, 3, "coverage: expected version", "Error"},
-		{"violation", checked, "violation", 3, 3, "violation: expected version", "Error"},
-		{"mixed timeout", mixed, "hold", 5, 1, timeout, "Violated"},
-		{"mixed protocol", mixed, "bad", 5, 3, "preconditions: z3: invalid status", "Error"},
+		{"stable", checked, "stable", 1, 0, "Proven p.Checked ensures r == x", "Proven"},
+		{"coverage", checked, "coverage", 1, 3, "coverage: expected version", "Error"},
+		{"violation", checked, "violation", 1, 3, "violation: expected version", "Error"},
+		{"late failure", checked, "fail", 1, 3, "solver shutdown: z3: exit status 5", "Error"},
+		{"extra output", checked, "extra", 1, 3, "solver shutdown: z3: unexpected output", "Error"},
+		{"stderr", checked, "stderr", 1, 3, "solver shutdown: z3: unexpected stderr", "Error"},
+		{"mixed timeout", mixed, "hold", 2, 1, timeout, "Violated"},
+		{"mixed protocol", mixed, "bad", 2, 3, "preconditions: z3: invalid status", "Error"},
 		{"no targets", "func F() {}", "bad", 0, 2, "Skipped", "NoTargets"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,14 +82,30 @@ func Defect(x bool) (r bool) {
 	}
 }
 
-// Defect uses four real queries (preconditions, coverage and two paths).
-// For version tests replace only the first line of each real response.
+// Recognize Defect by its precondition, independent of process order.
+// For version tests replace the version in the selected query only.
 const processSolver = `#!/bin/sh
 set -eu
 printf x >>calls
-n=$(wc -c <calls)
-if [ "$MIXED" = 1 ] && [ "$n" -le 4 ]; then exec "$REAL_Z3" "$@"; fi
+if [ "$MIXED" = 1 ]; then
+    while IFS= read -r line; do
+        printf '%s\n' "$line" >>"in.$$"
+        if [ "$line" = '(check-sat)' ]; then break; fi
+    done
+    if grep -Fxq '(assert arg0)' "in.$$"; then
+        { cat "in.$$"; cat; } | "$REAL_Z3" "$@"
+        exit
+    fi
+fi
 case "$MODE" in
+fail|extra|stderr)
+    "$REAL_Z3" "$@"
+    case "$MODE" in
+    fail) exit 5 ;;
+    extra) echo unsat ;;
+    stderr) echo warning >&2 ;;
+    esac
+    exit ;;
 hold)
     /bin/sh -c 'echo $$ >started; exec sleep 120'
     exit 1 ;;
@@ -96,14 +115,18 @@ bad)
     cat >/dev/null
     exit ;;
 esac
-version=5.4.1
-if { [ "$MODE" = coverage ] && [ "$n" -eq 2 ]; } ||
-   { [ "$MODE" = violation ] && [ "$n" -eq 3 ]; }; then version=5.5.0; fi
-"$REAL_Z3" "$@" | {
-    read -r header
-    echo "(:version \"$version\")"
-    cat
-}
+n=0
+"$REAL_Z3" "$@" | while IFS= read -r line; do
+    case "$line" in
+    '(:version '*)
+        n=$((n+1))
+        version=5.4.1
+        if { [ "$MODE" = coverage ] && [ "$n" -eq 2 ]; } ||
+           { [ "$MODE" = violation ] && [ "$n" -eq 3 ]; }; then version=5.5.0; fi
+        line="(:version \"$version\")" ;;
+    esac
+    printf '%s\n' "$line"
+done
 `
 
 func solverCLI(t *testing.T, bin, dir string, env []string, hold bool) (string, int) {

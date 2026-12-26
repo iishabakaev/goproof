@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"go/token"
+	"runtime"
+	"sync"
 	"time"
 
 	"github.com/iishabakaev/goproof/internal/proof"
@@ -48,6 +50,81 @@ type PathIssue struct {
 	ReturnPos token.Position
 	Status    Status // Unknown or Error
 	Reason    error
+}
+
+// Analysis drivers may also run packages in parallel. Bound local Z3
+// processes across passes, including on hosts with many logical CPUs.
+var slots = make(chan struct{}, min(8, runtime.GOMAXPROCS(0)))
+
+// CheckAll verifies ready functions in parallel, returning results in source
+// order. Each budget starts after admission. An injected solver may be
+// stateful, so it sees the same serial query order as individual Check calls.
+func CheckAll(ctx context.Context, functions []targets.Function, budget time.Duration, solve proof.Solve) []Result {
+	return (*Cache)(nil).CheckAll(ctx, functions, budget, solve)
+}
+
+// CheckAll also reuses completed local proofs from earlier passes of this
+// analyzer. Identical functions in one batch share a successful check even
+// for a nil cache. Other outcomes need their own diagnostics and budget.
+func (c *Cache) CheckAll(ctx context.Context, functions []targets.Function, budget time.Duration, solve proof.Solve) []Result {
+	var results []Result
+	for _, f := range functions {
+		if f.Status == targets.Ready {
+			results = append(results, Result{Function: f})
+		}
+	}
+	if solve != nil || budget <= 0 || len(results) == 0 {
+		for i := range results {
+			results[i] = Check(ctx, results[i].Function, budget, solve)
+		}
+		return results
+	}
+	cache := c.current(ctx, budget)
+	var wg sync.WaitGroup
+	run := func(i int, key string) {
+		f := results[i].Function
+		select {
+		case slots <- struct{}{}:
+			wg.Go(func() {
+				defer func() { <-slots }()
+				results[i] = Check(ctx, f, budget, nil)
+				cache.remember(key, results[i])
+			})
+		case <-ctx.Done():
+			results[i] = Check(ctx, f, budget, nil)
+		}
+	}
+	first := make(map[string]int)
+	type duplicate struct{ index, original int }
+	var duplicates []duplicate
+	for i := range results {
+		f := results[i].Function
+		key := f.ProofKey()
+		if key != "" && ctx.Err() == nil {
+			if p, ok := cache.lookup(key); ok {
+				results[i] = p.result(f, budget)
+				continue
+			}
+			if j, ok := first[key]; ok {
+				duplicates = append(duplicates, duplicate{i, j})
+				continue
+			}
+			first[key] = i
+		}
+		run(i, key)
+	}
+	wg.Wait()
+	for _, d := range duplicates {
+		f := results[d.index].Function
+		r := results[d.original]
+		if ctx.Err() == nil && r.fullyProven() {
+			results[d.index] = cachedProof{r.Version, r.Parameters}.result(f, budget)
+		} else {
+			run(d.index, "")
+		}
+	}
+	wg.Wait()
+	return results
 }
 
 // Check verifies a Ready function. A nil solve selects the local Z3.
@@ -109,6 +186,11 @@ func check(ctx context.Context, f targets.Function, budget time.Duration, solve 
 	}
 	for i := range r.Goals {
 		g := &r.Goals[i]
+		// In a shared session a late process or protocol failure also
+		// invalidates unsat answers. Independently replayed witnesses stand.
+		if solve == nil && p.Status == proof.Error && g.Status == Proven {
+			g.Status, g.Reason = Error, p.Reason
+		}
 		if g.Status != Unknown {
 			continue
 		}

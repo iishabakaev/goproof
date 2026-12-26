@@ -19,6 +19,8 @@ def check_page(page, width):
         e.clientWidth && e.scrollWidth > e.clientWidth && !e.closest('pre')
     ).map(e => e.tagName)""")
     assert not overflow, (page.url, overflow)
+    install = page.locator('pre:has(code.language-sh):has-text("go install github.com/iishabakaev/")')
+    assert install.count() == 1 and install.evaluate("el => el.scrollWidth <= el.clientWidth"), page.url
     return page.locator("pre").evaluate_all(
         "els => els.filter(e => e.scrollWidth > e.clientWidth).length"
     )
@@ -48,18 +50,47 @@ if not __debug__:
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch()
     print("Chromium", browser.version)
-    for width in (360, 1280):
+    page = browser.new_page(viewport={"width": 1200, "height": 630})
+    assert page.goto(BASE).status == 200
+    page.screenshot(path=output / "preview.png")
+    page.close()
+    for width in (320, 360, 768, 1280):
         page = browser.new_page(viewport={"width": width, "height": 800})
-        for path in ("guide/", START, "guide/contracts/", "guide/cli/", PLUGIN, ""):
+        for path in ("guide/", START, "guide/contracts/", "guide/cli/", "guide/library/", PLUGIN, ""):
             assert page.goto(BASE + path).status == 200
             assert page.url == BASE + path
             count = check_page(page, width)
+            assert page.locator(".sections a").evaluate_all(
+                "links => links.length === 6 && links.every(a => a.offsetTop === links[0].offsetTop)"
+            )
             assert page.reload().status == 200
             assert page.url == BASE + path
             assert check_page(page, width) == count
             print(width, path or "home", "scrollable pre", count)
-        navigate(page, width, 8, START, "home")
-        navigate(page, width, 6, PLUGIN, "quickstart")
-        navigate(page, width, 1, "", "plugin")
+        navigate(page, width, 10, START, "home")
+        navigate(page, width, 8, PLUGIN, "quickstart")
+        navigate(page, width, 2, "", "plugin")
+
+        assert page.locator(".output .bug").is_visible()
+        assert page.locator(".output .fix").is_hidden()
+        page.get_by_role("radio", name="With bug").focus()
+        page.keyboard.press("ArrowRight")
+        assert page.get_by_role("radio", name="Fixed").is_checked()
+        assert page.locator(".source .bug").is_hidden()
+        assert page.locator(".output .bug").is_hidden()
+        assert page.locator(".output .fix").is_visible()
+        assert check_page(page, width) == 0
+        page.keyboard.press("ArrowLeft")
+        assert page.locator(".source .bug").is_visible()
+        assert page.locator(".output .bug").is_visible()
+
+        page.goto(BASE + "guide/cli/")
+        if page.locator("details.toc").is_visible():
+            page.locator("details.toc summary").click()
+        page.locator('.toc a[href="#exit-codes"]:visible').click()
+        page.wait_for_url(BASE + "guide/cli/#exit-codes", timeout=5000)
+        assert page.locator("#exit-codes").evaluate(
+            "el => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }"
+        )
         page.close()
     browser.close()

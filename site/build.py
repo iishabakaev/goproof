@@ -8,7 +8,8 @@ from markdown.treeprocessors import Treeprocessor
 from mkdocs.exceptions import PluginError
 
 REQUIRED = ("guide/quickstart.md", "guide/contracts.md", "guide/cli.md")
-PAGES = ("index.md", "guide/README.md", *REQUIRED, "guide/golangci-lint.md")
+PAGES = ("index.md", "guide/README.md", *REQUIRED, "guide/library.md", "guide/golangci-lint.md")
+ASSETS = {"site.css", "mark.svg", "preview.png"}
 
 
 class RepositoryLinks(Extension, Treeprocessor):
@@ -28,7 +29,7 @@ class RepositoryLinks(Extension, Treeprocessor):
 
 def on_files(files, *, config):
     for file in list(files):
-        if file.src_uri not in PAGES and file.src_uri != "site.css":
+        if file.src_uri not in PAGES and file.src_uri not in ASSETS:
             files.remove(file)
 
     config.nav = [name for name in PAGES if files.get_file_from_path(name)]
@@ -48,8 +49,8 @@ def on_page_markdown(markdown, *, page, config, files):
 
 def on_post_build(*, config):
     out = Path(config.site_dir)
-    for name in ("sitemap.xml", "sitemap.xml.gz"):
-        (out / name).unlink(missing_ok=True)
+    # One small, reproducible XML file is enough. MkDocs also emits a dated gzip.
+    (out / "sitemap.xml.gz").unlink(missing_ok=True)
 
     if "index.md" not in config.nav:
         (out / "index.html").write_text(
@@ -59,7 +60,7 @@ def on_post_build(*, config):
             encoding="utf-8",
         )
 
-    expected = {"index.html", "site.css"}
+    expected = {"index.html", "sitemap.xml"} | ASSETS
     for name in config.nav:
         if name != "index.md":
             expected.add(name.removesuffix(".md").removesuffix("/README") + "/index.html")
@@ -67,5 +68,5 @@ def on_post_build(*, config):
     if actual != expected:
         raise PluginError(f"Unexpected or missing output: {sorted(actual ^ expected)}")
     for name in expected:
-        if str(Path(config.docs_dir).parent) in (out / name).read_text(encoding="utf-8"):
+        if str(Path(config.docs_dir).parent).encode() in (out / name).read_bytes():
             raise PluginError(f"Local build path in {name}")

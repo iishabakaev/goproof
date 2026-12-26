@@ -15,6 +15,7 @@ import (
 	"github.com/iishabakaev/goproof/internal/paths"
 	"github.com/iishabakaev/goproof/internal/proof"
 	"github.com/iishabakaev/goproof/internal/solver"
+	"github.com/iishabakaev/goproof/internal/targets"
 	"github.com/iishabakaev/goproof/internal/witness"
 )
 
@@ -70,6 +71,101 @@ func TestZ3Allocate(t *testing.T) {
 				t.Fatal(w)
 			}
 		})
+	}
+}
+
+func TestZ3CheckAll(t *testing.T) {
+	requireZ3(t)
+	const budget = 10 * time.Second
+	negate := load(t, "amd64", `package p
+//proof:ensures r == -x
+//proof:ensures r >= -9223372036854775808
+func Negate(x int) (r int) { return -x }
+`)
+	impossible := load(t, "386", `package p
+//proof:requires x > 2147483647
+//proof:ensures r == x
+func Identity(x int) (r int) { return x }
+`)
+	// Exercise more functions than slots, sharing read-only inputs. Skipped
+	// declarations must leave no holes in the ordered results.
+	group := []targets.Function{negate, {Status: targets.Skipped}, impossible}
+	functions := slices.Repeat(group, 5)
+	got := CheckAll(t.Context(), functions, budget, nil)
+	if len(got) != 10 {
+		t.Fatalf("got %d results", len(got))
+	}
+	for i, r := range got {
+		if len(r.Errors) != 0 || r.Budget != budget {
+			t.Fatal(r)
+		}
+		if i%2 == 1 {
+			outcomes(t, r, Invalid)
+			continue
+		}
+		outcomes(t, r, Violated, Proven)
+		w := r.Goals[0].Witnesses[0]
+		minInt := concrete.Integer(-1 << 63)
+		if w.Inputs[0].Value != minInt || w.Result != minInt {
+			t.Fatal(w)
+		}
+	}
+}
+
+func TestZ3ProofCache(t *testing.T) {
+	requireZ3(t)
+	const budget = 10 * time.Second
+	const src = `package p
+//proof:requires x == 2147483647
+//proof:ensures r == x+1
+func Inc(x int) (r int) { return x+1 }
+`
+	var cache Cache
+	wide := load(t, "amd64", src)
+	renamed := load(t, "amd64", "\n"+strings.Replace(src, "func Inc", "func Next", 1))
+	narrow := load(t, "386", src)
+	batch := []targets.Function{wide, renamed}
+	got := cache.CheckAll(t.Context(), batch, budget, nil)
+	outcomes(t, got[0], Proven)
+	outcomes(t, got[1], Proven)
+	if got[1].Function.Decl != renamed.Decl || got[1].Goals[0].Key != renamed.Goals[0].Key ||
+		got[1].Version == "" || got[1].Version != got[0].Version {
+		t.Fatal(got)
+	}
+	got[0].Parameters[0] = "changed"
+	got[0].Goals[0].Status = Unknown
+	got = cache.CheckAll(t.Context(), []targets.Function{wide, narrow}, budget, nil)
+	outcomes(t, got[0], Proven)
+	outcomes(t, got[1], Violated)
+	if got[0].Parameters[0] != "-in" || got[1].Goals[0].Witnesses[0].Result != concrete.Integer(-1<<31) {
+		t.Fatal(got)
+	}
+
+	// No cached proof can override cancellation, a zero budget, or a
+	// caller-provided solver, even for the same declaration.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, results := range [][]Result{
+		cache.CheckAll(ctx, batch, budget, nil),
+		cache.CheckAll(t.Context(), batch, 0, nil),
+	} {
+		for _, r := range results {
+			outcomes(t, r, Unknown)
+			if r.StopReason == nil {
+				t.Fatal(r)
+			}
+		}
+	}
+	calls := 0
+	got = cache.CheckAll(t.Context(), batch, budget, func(context.Context, proof.Query) (solver.Result, error) {
+		calls++
+		return solver.Result{Status: solver.Unknown, Reason: "limit"}, nil
+	})
+	for _, r := range got {
+		outcomes(t, r, Unknown)
+	}
+	if calls != len(batch) {
+		t.Fatalf("got %d calls for %d functions", calls, len(batch))
 	}
 }
 

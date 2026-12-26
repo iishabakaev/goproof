@@ -1,22 +1,27 @@
 """Run from the root with python3 scripts/check_guide.py.
 
-Use a trusted checkout. Each page gets a disposable module, not a sandbox.
+Use a trusted checkout. Each page gets a disposable working directory.
 Have Go 1.27.5, Z3 5.4.1, Python 3 with venv and pip, Git and POSIX tools
 on PATH. The quickstart and plugin build need network access.
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+PLUGIN_DEMO = "examples/golangci-lint/README.md"
 
 # Independent of the markers. Keep commands exclusively in Markdown.
 PAGES = {
-    "README.md": {"allocate": "proven4"},
+    "README.md": {"install": "ok", "allocate": "proven4"},
     "docs/guide/quickstart.md": {
+        "install": "ok",
         "tools": "ok",
         "prepare": "ok",
         "original": "proven4",
@@ -29,13 +34,15 @@ PAGES = {
         "fixed": "proven4",
     },
     "docs/guide/contracts.md": {
+        "install": "ok",
         "prepare-width": "ok",
         "overflow32": "overflow32",
         "same-input64": "proven4-64",
     },
     "docs/guide/cli.md": {
-        "build-cli": "ok",
+        "install": "ok",
         "help": "help",
+        "prepare-cli": "ok",
         "linux386": "proven4-32",
         "linuxamd64": "proven4-64",
         "timeout": "timeout4",
@@ -47,7 +54,11 @@ PAGES = {
         "compare386": "lost-goal",
         "compareamd64": "lost-goal",
     },
-    "docs/guide/golangci-lint.md": {
+    "docs/guide/library.md": {
+        "embed": "api-proven",
+        "empty-selection": "api-empty",
+    },
+    PLUGIN_DEMO: {
         "build-plugin": "lint-version",
         "prepare-module": "ok",
         "lint-clean": "lint-clean",
@@ -61,6 +72,7 @@ PAGES = {
     },
 }
 EXITS = {
+    "api-empty": 1,
     "lost-goal": 1,
     "violation": 1,
     "violation-pinned": 1,
@@ -74,6 +86,8 @@ EXITS = {
 
 
 def blocks(page, text):
+    # Keep one-line install commands easy to copy. Preserve line numbers.
+    text = re.sub(r"^<!-- (# check [^\n]+) -->\n```sh$", r"```sh\n\1", text, flags=re.M)
     lines = iter(enumerate(text.splitlines(), 1))
     for number, line in lines:
         opening = re.match(r"^ {0,3}([~]{3,}|`{3,})", line)
@@ -114,6 +128,7 @@ def read_plan(root):
     return plan
 
 
+TEST_VERSION = "v0.0.0-guide"
 REQUIRES = ("used >= 0", "limit >= used", "amount >= 0")
 GOALS = (
     "result <= limit",
@@ -133,7 +148,13 @@ def check_report(name, kind, output):
     assumptions = REQUIRES
     statuses = ["Proven"] * 4
     if name in ("original", "broken", "pinned", "fixed"):
-        require(output, 'patterns=["./demo"]', "budget/function=1m0s\n")
+        require(
+            output,
+            f"GoProof={TEST_VERSION} ",
+            'patterns=["./demo"]',
+            "package example.org/quota/demo\n",
+            "budget/function=1m0s\n",
+        )
     elif name == "prove-quota":
         require(output, 'patterns=["."]', "package example.org/quota\n")
     elif name == "allocate":
@@ -237,13 +258,23 @@ def check_snapshots(root, kind):
 def check_output(root, name, kind, output):
     if name == "restore":
         if (root / "demo/allocate.go").read_bytes() != (
-            root / "examples/allocate/allocate.go"
+            Path.cwd() / "examples/allocate/allocate.go"
         ).read_bytes():
             raise ValueError("demo/allocate.go was not restored")
-        if not re.search(r"^ok\s+github\.com/iishabakaev/goproof/demo\s+[0-9.]+s$", output, re.M):
+        if not re.search(r"^ok\s+example\.org/quota/demo\s+[0-9.]+s$", output, re.M):
             raise ValueError("missing successful demo test")
     elif kind == "ok":
         return
+    elif kind == "api-proven":
+        if "Proven (4 goals)" not in output.splitlines():
+            raise ValueError("expected four proven goals from the Go API")
+    elif kind == "api-empty":
+        if output != "NoTargets (0 goals)\n":
+            raise ValueError("expected NoTargets from the Go API")
+        doc = json.loads((root / "consumer" / "report.json").read_text())
+        counts = doc.get("counts", {})
+        if (doc.get("status"), counts.get("goals"), counts.get("skipped")) != ("NoTargets", 0, 1):
+            raise ValueError("expected one skipped function and no proof goals")
     elif kind in ("base-json", "head-json"):
         check_snapshots(root, kind)
     elif kind == "lost-goal":
@@ -266,7 +297,7 @@ def check_output(root, name, kind, output):
         if name == "prove-plain":
             require(output, "package example.org/quota\n", "function allocate.Allocate: Skipped")
         else:
-            require(output, 'patterns=["./cmd/goproof"]')
+            require(output, 'patterns=["./plain"]', "function allocate.Allocate: Skipped")
     elif kind == "missing-z3":
         require(
             output,
@@ -299,23 +330,66 @@ def check_output(root, name, kind, output):
 def copy_module(src, dest):
     for file in ("go.mod", "go.sum"):
         shutil.copyfile(src / file, dest / file)
-    for directory in ("cmd", "internal", "examples", "plugin"):
+    for source in src.glob("*.go"):
+        shutil.copyfile(source, dest / source.name)
+    for directory in ("cmd", "internal", "examples", "plugin", "report"):
         shutil.copytree(
             src / directory, dest / directory, ignore=shutil.ignore_patterns("custom-gcl")
         )
 
 
+def module_env(tmp, source):
+    """Serve this revision as @latest using a private, temporary Go module cache."""
+    subprocess.run(["go", "mod", "download"], cwd=source, check=True)
+    module = "github.com/iishabakaev/goproof"
+    proxy = tmp / "proxy"
+    versions = proxy / module / "@v"
+    versions.mkdir(parents=True)
+    (versions / "list").write_text(TEST_VERSION + "\n")
+    info = {"Version": TEST_VERSION, "Time": "2026-01-01T00:00:00Z"}
+    (versions / f"{TEST_VERSION}.info").write_text(json.dumps(info))
+    shutil.copyfile(source / "go.mod", versions / f"{TEST_VERSION}.mod")
+    with ZipFile(versions / f"{TEST_VERSION}.zip", "w") as archive:
+        for path in source.rglob("*"):
+            if path.is_file():
+                archive.write(path, f"{module}@{TEST_VERSION}/{path.relative_to(source)}")
+
+    # Read the downloaded dependencies as a file proxy. Keep the test version isolated.
+    cache = Path(subprocess.check_output(["go", "env", "GOMODCACHE"], text=True).strip())
+    return dict(
+        os.environ,
+        GOWORK="off",
+        GOMODCACHE=str(tmp / "modcache"),
+        GOPROXY=f"{proxy.as_uri()},{(cache / 'cache/download').as_uri()}",
+        GONOPROXY="none",
+        GONOSUMDB=module,
+    )
+
+
 def main():
     count = 0
     try:
-        for page, steps in read_plan(Path.cwd()).items():
-            with TemporaryDirectory() as tmp:
-                root = Path(tmp).resolve()
-                copy_module(Path.cwd(), root)
+        plan = read_plan(Path.cwd())
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            source = base / "source"
+            source.mkdir()
+            copy_module(Path.cwd(), source)
+            modules = module_env(base, source)
+            for index, (page, steps) in enumerate(plan.items()):
+                root = source
+                env = None
+                if page != PLUGIN_DEMO:
+                    root = base / f"work-{index}"
+                    root.mkdir()
+                    bin_dir = str(base / f"bin-{index}")
+                    path = os.pathsep.join((bin_dir, str(root / ".venv/bin"), os.environ["PATH"]))
+                    env = dict(modules, GOBIN=bin_dir, PATH=path)
                 for name, code, kind, command in steps:
                     run = subprocess.run(
                         ["sh", "-ec", command],
                         cwd=root,
+                        env=env,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT,
                         text=True,
@@ -334,7 +408,7 @@ def main():
                         print(run.stdout, file=sys.stderr)
                         return 1
         return 0
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(exc, file=sys.stderr)
         return 1
     finally:

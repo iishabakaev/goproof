@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/iishabakaev/goproof/internal/solver"
 )
 
 func TestHelp(t *testing.T) {
@@ -21,6 +23,27 @@ func TestHelp(t *testing.T) {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%s: missing %q in %q", arg, want, out.String())
 			}
+		}
+	}
+}
+
+func TestVersion(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	var out, errOut strings.Builder
+	suffix := ""
+	if solver.BundledVersion != "" {
+		suffix = " (" + solver.Description() + ")"
+	}
+	if code := run([]string{"-version"}, &out, &errOut); code != 0 || errOut.Len() != 0 ||
+		!strings.HasPrefix(out.String(), "goproof ") || !strings.HasSuffix(out.String(), suffix+"\n") ||
+		len(strings.Fields(strings.TrimSuffix(out.String(), suffix+"\n"))) != 2 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+	for _, arg := range []string{"-json", "./..."} {
+		out.Reset()
+		errOut.Reset()
+		if code := run([]string{"-version", arg}, &out, &errOut); code != 3 || out.Len() != 0 || errOut.Len() == 0 {
+			t.Fatalf("%s: exit %d, stdout %q, stderr %q", arg, code, out.String(), errOut.String())
 		}
 	}
 }

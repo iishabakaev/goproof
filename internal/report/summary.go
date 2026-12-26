@@ -11,18 +11,6 @@ import (
 	"github.com/iishabakaev/goproof/internal/verify"
 )
 
-type Status string
-
-const (
-	Proven    Status = "Proven"
-	Violated  Status = "Violated"
-	Unknown   Status = "Unknown"
-	Invalid   Status = "Invalid"
-	Error     Status = "Error"
-	Skipped   Status = "Skipped"
-	NoTargets Status = "NoTargets"
-)
-
 type Summary struct {
 	Load        loader.Result
 	FileInvalid []targets.Diagnostic

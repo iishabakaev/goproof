@@ -1,11 +1,103 @@
 name: GoProof
 
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: read
 
 jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, target: linux-amd64}
+          - {runner: ubuntu-24.04-arm, target: linux-arm64}
+          - {runner: macos-15, target: darwin-arm64}
+          - {runner: macos-15-intel, target: darwin-amd64}
+          - {runner: windows-2025, target: windows-amd64, ext: .exe}
+          - {runner: windows-11-arm, target: windows-arm64, ext: .exe}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Check CLI, library consumer and custom linter without system Z3
+        shell: bash
+        env:
+          BUNDLE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          python scripts/build_bundle.py --plugin --version="$BUNDLE_VERSION" ${{ matrix.target }}
+          python scripts/test_bundle.py dist/goproof-${{ matrix.target }}${{ matrix.ext }} dist/custom-gcl-${{ matrix.target }}${{ matrix.ext }}
+      - name: Keep the tested bundles
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [bundle, library, verify, plugin, guide]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bundle-*
+          merge-multiple: true
+          path: dist
+      - name: Verify the complete release and prepare notes
+        run: python3 scripts/prepare_release.py "$GITHUB_REF_NAME"
+      - name: Publish the tested files for the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "GoProof $GITHUB_REF_NAME" \
+            --notes-file release-notes.md release/*
+
+  library:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+      - name: Check the library on the minimum Go series
+        run: |
+          venv=$(mktemp -d)
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install --only-binary=:all: z3-solver==5.4.1.0
+          export PATH="$venv/bin:$PATH"
+          z3 -version
+          CGO_ENABLED=0 go build ./...
+          go test -race -count=1 . ./report ./internal/check ./internal/report \
+            ./internal/analyzer ./internal/verify ./internal/solver ./plugin
+
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

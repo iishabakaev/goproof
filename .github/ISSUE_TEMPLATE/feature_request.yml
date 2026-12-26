@@ -1,0 +1,17 @@
+name: Feature request
+description: Propose a supported Go construct, contract rule or integration.
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What are you trying to check?
+      description: Show a small Go example or describe the workflow and the current limitation.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What would success look like?
+      description: For a verification rule, include one case that should pass and one that should fail.
+    validations:
+      required: true

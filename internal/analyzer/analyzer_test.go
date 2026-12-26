@@ -3,6 +3,7 @@ package analyzer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -21,7 +22,7 @@ import (
 	"github.com/iishabakaev/goproof/internal/solver"
 )
 
-func check(t *testing.T, a *analysis.Analyzer, src string, want ...string) {
+func check(t testing.TB, a *analysis.Analyzer, src string, want ...string) {
 	t.Helper()
 	if err := analysis.Validate([]*analysis.Analyzer{a}); err != nil || a.Name != "goproof" {
 		t.Fatalf("analyzer %q: %v", a.Name, err)
@@ -68,6 +69,73 @@ func check(t *testing.T, a *analysis.Analyzer, src string, want ...string) {
 	for i, prefix := range want {
 		if !strings.HasPrefix(got[i], prefix) {
 			t.Errorf("got %q, want prefix %q", got[i], prefix)
+		}
+	}
+}
+
+// BenchmarkAllocate includes parsing and type checking the in-memory file,
+// the full analyzer pass and real Z3, with a fresh analyzer per iteration.
+func BenchmarkAllocate(b *testing.B) {
+	if _, err := exec.LookPath("z3"); err != nil {
+		b.Skip(err)
+	}
+	data, err := os.ReadFile("../../examples/allocate/allocate.go")
+	if err != nil {
+		b.Fatal(err)
+	}
+	body := strings.TrimPrefix(string(data), "package allocate\n")
+	for _, count := range []int{1, 10, 100} {
+		b.Run(fmt.Sprintf("functions=%d", count), func(b *testing.B) {
+			var src strings.Builder
+			src.WriteString("package allocate\n")
+			for i := range count {
+				src.WriteString(strings.ReplaceAll(body, "Allocate", fmt.Sprintf("Allocate%d", i)))
+			}
+			for b.Loop() {
+				check(b, New(30*time.Second, nil), src.String())
+			}
+		})
+	}
+}
+
+// BenchmarkEdit keeps one analyzer alive while rebuilding the typed file.
+// Each function has a different precondition, so a cold pass must solve all
+// of them. Every contract edit needs a previously unseen proof.
+func BenchmarkEdit(b *testing.B) {
+	if _, err := exec.LookPath("z3"); err != nil {
+		b.Skip(err)
+	}
+	data, err := os.ReadFile("../../examples/allocate/allocate.go")
+	if err != nil {
+		b.Fatal(err)
+	}
+	body := strings.TrimPrefix(string(data), "package allocate\n")
+	for _, count := range []int{1, 10, 100} {
+		var others strings.Builder
+		for i := 1; i < count; i++ {
+			fn := strings.ReplaceAll(body, "Allocate", fmt.Sprintf("Allocate%d", i))
+			others.WriteString(strings.Replace(fn, "amount >= 0", fmt.Sprintf("amount >= %d", i), 1))
+		}
+		for _, mode := range []string{"cold", "contract", "unrelated"} {
+			b.Run(fmt.Sprintf("functions=%d/%s", count, mode), func(b *testing.B) {
+				a := New(30*time.Second, nil)
+				src := string(data) + others.String()
+				check(b, a, src)
+				i := count
+				for b.Loop() {
+					i++
+					code := src
+					switch mode {
+					case "cold":
+						a = New(30*time.Second, nil)
+					case "contract":
+						code = strings.Replace(src, "amount >= 0", fmt.Sprintf("amount >= %d", i), 1)
+					case "unrelated":
+						code += fmt.Sprintf("\nfunc Plain() int { return %d }\n", i)
+					}
+					check(b, a, code)
+				}
+			})
 		}
 	}
 }

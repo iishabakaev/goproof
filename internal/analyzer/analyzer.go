@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,14 +18,17 @@ import (
 	"github.com/iishabakaev/goproof/internal/loader"
 	"github.com/iishabakaev/goproof/internal/proof"
 	"github.com/iishabakaev/goproof/internal/report"
+	"github.com/iishabakaev/goproof/internal/solver"
 	"github.com/iishabakaev/goproof/internal/targets"
 	"github.com/iishabakaev/goproof/internal/verify"
 	"github.com/iishabakaev/goproof/internal/witness"
 )
 
 // New gives each function its own budget. Zero expires immediately.
-// A nil solve selects local Z3 only when verification needs a query.
+// A nil solve selects local Z3 and enables in-memory reuse of complete
+// proofs across passes of this analyzer.
 func New(budget time.Duration, solve proof.Solve) *analysis.Analyzer {
+	var cache verify.Cache
 	return &analysis.Analyzer{
 		Name: "goproof",
 		Doc:  "check contracts in //proof: directives",
@@ -33,12 +37,18 @@ func New(budget time.Duration, solve proof.Solve) *analysis.Analyzer {
 			if err != nil {
 				return nil, fmt.Errorf("Error: %w", err)
 			}
-			var results []verify.Result
-			for _, f := range input.Functions {
-				if f.Status == targets.Ready {
-					results = append(results, verify.Check(context.Background(), f, budget, solve))
+			ctx := context.Background()
+			// Drivers visit many packages without any checkable contracts.
+			ready := func(f targets.Function) bool { return f.Status == targets.Ready }
+			if solver.BundledVersion != "" && solve == nil && budget > 0 && slices.ContainsFunc(input.Functions, ready) {
+				var release func()
+				ctx, release, err = solver.Prepare(ctx)
+				if err != nil {
+					return nil, fmt.Errorf("Error: %w", err)
 				}
+				defer release()
 			}
+			results := cache.CheckAll(ctx, input.Functions, budget, solve)
 			summary := report.Summarize(input, results)
 			diagnose(pass, summary)
 			return nil, errors.Join(summary.Errors...)
@@ -58,6 +68,10 @@ func diagnose(pass *analysis.Pass, summary report.Summary) {
 	}
 	reportAt := func(at token.Pos, format string, args ...any) {
 		message := fmt.Sprintf(format, args...)
+		// Solver stderr may contain multiple lines. A driver expects one issue.
+		if strings.ContainsAny(message, "\r\n") {
+			message = strings.Join(strings.FieldsFunc(message, func(r rune) bool { return r == '\r' || r == '\n' }), " ")
+		}
 		if physical := pass.Fset.PositionFor(at, false); physical != pass.Fset.Position(at) {
 			message += " (" + physical.String() + ")"
 		}

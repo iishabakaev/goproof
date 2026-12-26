@@ -140,6 +140,38 @@ func TestFromPassSelection(t *testing.T) {
 	}
 }
 
+func TestProofKey(t *testing.T) {
+	const src = "package p\n//proof:requires x\n//proof:ensures r == x\nfunc F(x bool) (r bool) { return x }"
+	key := func(arch, code string) string {
+		t.Helper()
+		got, err := FromPass(virtualPass(t, arch, map[string]string{"p.go": code}))
+		if err != nil || len(got.Functions) != 1 {
+			t.Fatal(got, err)
+		}
+		return got.Functions[0].ProofKey()
+	}
+	want := key("amd64", src)
+	if want == "" || key("amd64", "\n"+strings.Replace(src, "func F", "func G", 1)) != want {
+		t.Fatal("proof key depends on position or function name")
+	}
+	for _, change := range [][2]string{
+		{"requires x", "requires !x"}, {"ensures r == x", "ensures r != x"},
+		{"return x", "return !x"}, {"x bool", "x, y bool"},
+	} {
+		if k := key("amd64", strings.Replace(src, change[0], change[1], 1)); k == want || k == "" {
+			t.Errorf("unexpected key for %v", change)
+		}
+	}
+	if key("386", src) == want {
+		t.Error("identical keys for different widths")
+	}
+	for _, replacement := range []string{"bool(x)", "x /*" + strings.Repeat("x", 16<<10) + "*/"} {
+		if key("amd64", strings.Replace(src, "return x", "return "+replacement, 1)) != "" {
+			t.Error("unexpected reusable proof")
+		}
+	}
+}
+
 func TestSignatureCallNeedsBinding(t *testing.T) {
 	const src = `package p
 type T interface { Read() int }

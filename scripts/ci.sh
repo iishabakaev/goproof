@@ -31,10 +31,14 @@ check_allocate amd64 64
 
 gofmt -l . | tee "$tmp/unformatted"
 test ! -s "$tmp/unformatted"
+go mod tidy -diff
+go mod verify
 CGO_ENABLED=0 go build ./...
 
 source scripts/ci-tests.sh
 printf '%s\n' \
+    TestCheck{Allocate,Target/{386,amd64},Failures/{build,missingZ3,invalid,unsupported,timeout},Invocation} \
+    report/TestProven internal/check/TestModuleVersion cmd/goproof/{TestLibraryJSON,TestVersion} \
     examples/allocate/TestAllocate \
     internal/concrete/{TestGoWidths,TestFourBit} \
     internal/formula/TestFourBit \

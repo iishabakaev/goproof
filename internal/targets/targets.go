@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"strings"
 
 	"github.com/iishabakaev/goproof/internal/contract"
 	"github.com/iishabakaev/goproof/internal/directive"
@@ -48,6 +49,40 @@ type Function struct {
 	Diagnostics []Diagnostic
 	Requires    []Condition // empty means all typed inputs
 	Goals       []Condition // only Ready functions may be verified
+	code        []byte      // parameters through closing brace, for Ready functions
+}
+
+// ProofKey identifies the exact problem, independently of source positions.
+// subset.Check admits only built-in types, parameters and literals, so no
+// package binding or function name can affect a Ready body. Revisit this
+// invariant before admitting references to other declarations.
+func (f Function) ProofKey() string {
+	const maxKey = 16 << 10
+	if f.Status != Ready || len(f.Goals) == 0 || len(f.code) == 0 || (f.IntBits != 32 && f.IntBits != 64) {
+		return ""
+	}
+	size := 1 + len(f.code)
+	conditions := [][]Condition{f.Requires, f.Goals}
+	for _, list := range conditions {
+		for _, c := range list {
+			size += 1 + len(c.Directive.Text)
+			if size > maxKey || c.Checked == nil {
+				return ""
+			}
+		}
+	}
+	var b strings.Builder
+	b.Grow(size)
+	b.WriteByte(byte(f.IntBits))
+	b.Write(f.code)
+	// NUL cannot occur in Go source. Include directive kinds and order.
+	for _, list := range conditions {
+		for _, c := range list {
+			b.WriteByte(0)
+			b.WriteString(c.Directive.Text)
+		}
+	}
+	return b.String()
 }
 
 type Report struct {
@@ -103,6 +138,11 @@ func Collect(input loader.Result) Report {
 					f.Status = Skipped
 				default:
 					f.collect(ds[fn])
+					if f.Status == Ready {
+						start := fn.Type.Params.Pos() - file.AST.FileStart
+						end := fn.End() - file.AST.FileStart
+						f.code = file.Source[start:end]
+					}
 				}
 				r.Functions = append(r.Functions, f)
 			}

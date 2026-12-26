@@ -8,7 +8,7 @@ import (
 	"github.com/golangci/plugin-module-register/register"
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/iishabakaev/goproof/internal/analyzer"
+	"github.com/iishabakaev/goproof"
 )
 
 func init() {
@@ -31,7 +31,7 @@ func newPlugin(raw any) (register.LinterPlugin, error) {
 	}
 	value, ok := settings["budget"]
 	if !ok {
-		return plugin{budget: 30 * time.Second}, nil
+		return plugin{budget: goproof.DefaultTimeout}, nil
 	}
 	s, ok := value.(string)
 	if !ok {
@@ -48,7 +48,7 @@ func newPlugin(raw any) (register.LinterPlugin, error) {
 }
 
 func (p plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
-	return []*analysis.Analyzer{analyzer.New(p.budget, nil)}, nil
+	return []*analysis.Analyzer{goproof.NewAnalyzer(p.budget)}, nil
 }
 
 func (plugin) GetLoadMode() string {

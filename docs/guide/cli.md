@@ -1,64 +1,117 @@
-# Running GoProof and reading the report
+# CLI reference
+
+Use `goproof` to check packages for one target build. Use `goproof -compare`
+to check whether two successful runs covered the same files and contracts.
 
 ```text
 goproof [flags] [package-pattern ...]
 goproof -compare BASE.json HEAD.json
 ```
 
-Run the blocks below in order from the root of a fresh repository copy
-in a POSIX shell. Start with Go and Z3 on `PATH` as in the
-[build instructions](../../README.md#build-and-check-allocate).
-Use the built binary to observe its exit codes directly. Some checks below
-deliberately fail. Run each block separately.
+## Install and run
 
+The [single-file CLI](quickstart.md#single-file-cli-with-z3) includes
+Z3 and requires Go 1.26+ on `PATH`. If you already have Go and Z3, you
+can install the smaller build.
+
+<!-- # check install exit=0 expect=ok -->
 ```sh
-# check build-cli exit=0 expect=ok
-CGO_ENABLED=0 go build -o goproof ./cmd/goproof
+go install github.com/iishabakaev/goproof/cmd/goproof@latest
 ```
+
+From your own module, run `goproof ./...`. For a one-off check with
+external Z3, use
+`go run github.com/iishabakaev/goproof/cmd/goproof@latest ./...`.
+Use the installed binary for CI and the examples below so you can read
+the [exit codes](#exit-codes) directly.
+
+The `-json`, `-compare` and `-version` options are available from
+[v1.0.0](https://github.com/iishabakaev/goproof/releases/tag/v1.0.0).
+Check which flags your binary supports. To try a change before release,
+see [testing a working copy](../../CONTRIBUTING.md#test-a-working-copy).
 
 ```sh
 # check help exit=0 expect=help
-./goproof -h
+goproof -h
 ```
+
+## Flags
+
+Put analysis flags before package patterns. With no patterns, GoProof
+checks the current package (`.`).
+
+| Flag | Effect |
+| --- | --- |
+| `-tags=demo,debug` | Select additional [Go build tags](#select-packages-and-a-target). By default the CLI supplies no extra tags. |
+| `-timeout=1m` | Set a time limit per function, shared by all its goals. The default is `30s`. |
+| `-json` | Write one [JSON report](#json-reports) to stdout. The default is a text report. |
+| `-version` | Print the GoProof version and exit. The single-file build also identifies the bundled solver. A local build may show `(devel)`. |
+| `-z3-license` | Print the Z3 license and exit. Available only in the single-file build. |
+| `-h` | Print usage and exit 0 without analyzing any packages. |
+
+`-compare BASE.json HEAD.json` is a separate command. It accepts no
+analysis flags and has its own [exit codes](#interpret-comparison-results).
 
 ## Select packages and a target
 
-Put flags before package patterns. With no patterns, GoProof checks `.`
-(the current package). Use `./...` for a recursive selection or list
-patterns such as `./examples/allocate ./cmd/goproof` in the current module
-or workspace. Imports supply type information. Only selected packages
-contribute goals.
+Use `./...` for a recursive selection or list patterns such as
+`./api ./internal/quota` in the current module or workspace.
+Imports supply type information. Only selected packages contribute goals.
 
 * `GOOS`, `GOARCH` and `CGO_ENABLED` select the target build. Filename
   suffixes and build constraints apply. Selected generated files count.
   Files excluded by the build and `_test.go` files are outside the check.
-* GoProof reads the Go environment, including `GOFLAGS`. By default it
-  supplies no extra tags. A nonempty `-tags=demo,debug` supplies a
-  comma-separated list that overrides tags from `GOFLAGS`.
+* A nonempty `-tags=demo,debug` overrides tags from `GOFLAGS`. Separate
+  tags with commas.
 * The CLI rejects an active `-overlay` in `GOFLAGS`, including settings
   from `GOENV`. Go may build different contents under the same file name
   that GoProof reads from disk. To check that build, apply the overlay's
   replacements, additions and deletions to a separate copy of the source
   tree. Run GoProof in that copy without the overlay, keeping the other
   build settings unchanged.
-* `-timeout` sets one budget per function, shared across its goals.
-  The default is `30s`. Use a duration such as `5s` or `2m`. Zero expires
-  immediately. Negative durations and invalid flags give exit 3.
-* GoProof looks up `go` and the solver executable `z3` on `PATH`. It runs
-  Z3 with `-in -smt2`. Building GoProof with CGO disabled above applies
-  only to the verifier itself.
 
-Run the host binary once per target. These commands set the analysis
-environment separately for each run.
+### Timeouts and solver processes
+
+* `-timeout` sets one budget per function, shared across its goals.
+  The budget starts when verification of that function begins, after any
+  wait for a worker. The default is `30s`. Use a duration such as `5s` or
+  `2m`. Zero expires immediately. Negative durations and invalid flags give exit 3.
+* Both builds find `go` on `PATH`. The bundle uses its own Z3 even if
+  `PATH` contains another solver. The smaller build finds `z3` on `PATH`.
+  Both run Z3 with `-in -smt2` and check up to eight functions in parallel, limited
+  by `GOMAXPROCS`. Functions with matching parameter and result declarations,
+  bodies and contracts can share a successful proof within a run even when
+  their names differ. Each keeps its own source locations. No proofs are saved
+  between CLI runs.
+
+### Check two targets
+
+For the remaining examples, open a POSIX shell in an empty directory
+outside any Go workspace. Copy the example from the Go module cache
+after installing the CLI. Keep this directory for the rest of the page.
+
+```sh
+# check prepare-cli exit=0 expect=ok
+go mod init example.org/guide
+go mod download github.com/iishabakaev/goproof@latest
+src=$(go list -m -f '{{.Dir}}' github.com/iishabakaev/goproof@latest)
+mkdir -p examples/allocate
+cp "$src/examples/allocate/allocate.go" examples/allocate/
+```
+
+Run the installed binary once per target. Run each block separately.
+Some later checks deliberately fail.
 
 ```sh
 # check linux386 exit=0 expect=proven4-32
-GOOS=linux GOARCH=386 CGO_ENABLED=0 ./goproof -tags=demo -timeout=1m ./examples/allocate
+GOOS=linux GOARCH=386 CGO_ENABLED=0 \
+    goproof -tags=demo -timeout=1m ./examples/allocate
 ```
 
 ```sh
 # check linuxamd64 exit=0 expect=proven4-64
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 ./goproof -tags=demo -timeout=1m ./examples/allocate
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+    goproof -tags=demo -timeout=1m ./examples/allocate
 ```
 
 Check the header for GoProof, Go and solver versions, target, `int=32`
@@ -80,10 +133,10 @@ and any `stopped` line even if another function succeeded.
 
 | Status | What to do |
 | --- | --- |
-| `Proven` | Compare the files, assumptions and promises with the intended [contract](contracts.md) and the previous revision. |
-| `Violated` | Follow the return and condition positions. Reproduce the input in a Go test, check the intended result and correct the discrepancy. |
-| `Unknown` | Inspect the reason. Simplify unsupported Go, retry a timeout with more time or keep the goal open if the solver cannot decide. |
-| `Invalid` | Correct the directive, expression or inconsistent preconditions and rerun the whole function. |
+| `Proven` | Review the [scope of the proof](contracts.md#review-the-scope-of-a-proof) against the intended behavior and previous revision. |
+| `Violated` | [Reproduce the input in a Go test](quickstart.md#4-replay-one-failure) and compare the actual return with the contract. |
+| `Unknown` | Look for [unsupported Go](contracts.md#expressions-and-go-bodies), a [timeout](#open-goals-and-incomplete-reports), the [path limit](#path-limit) or an inconclusive solver response. |
+| `Invalid` | Correct the [directive](contracts.md#placement-and-scope), expression or inconsistent preconditions and rerun the whole function. |
 | `Skipped` | Confirm that leaving this function without a contract was intentional. |
 | `NoTargets` | Loading succeeded without any goals. Check patterns, build tags, selected files and directive spelling. |
 | `Error` | Fix loading or typing errors, check solver availability and protocol diagnostics, or report a tool failure with the build header and reproducer. |
@@ -102,7 +155,7 @@ When the directives parse but the signature is unsupported, GoProof
 skips type checking the contract. It also points to the first call
 through a selector that Go identifies as a method or package function,
 even in unreachable code. To see both diagnostics, create a `demo`
-directory at the repository root and save this as `demo/price.go`.
+directory in the example module and save this as `demo/price.go`.
 
 ```go
 package demo
@@ -117,9 +170,9 @@ func Cheaper(x, y Amount) (ok bool) {
 }
 ```
 
-Run `./goproof ./demo`. The first `Unknown` diagnostic for `Cheaper` points
+Run `goproof ./demo`. The first `Unknown` diagnostic for `Cheaper` points
 to `Amount` at `price.go:8:19`. The second points to `Less` at
-`price.go:9:11`. With `./goproof -json ./demo`, both appear in the
+`price.go:9:11`. With `goproof -json ./demo`, both appear in the
 function's `diagnostics` array. The single goal stays open and both
 commands exit 2.
 
@@ -127,7 +180,7 @@ commands exit 2.
 
 ```sh
 # check timeout exit=2 expect=timeout4
-./goproof -timeout=0 ./examples/allocate
+goproof -timeout=0 ./examples/allocate
 ```
 
 Expect four `Unknown(timeout)` goals marked `(open)` and a deadline
@@ -145,42 +198,62 @@ for a successful analysis.
 
 ## Exit codes
 
-Read the table from top to bottom. The first matching row wins.
+For text and JSON analysis, read the table from top to bottom. The first
+matching row wins. For `-compare`, see [comparison results](#interpret-comparison-results).
 
 | Exit | Condition |
 | --- | --- |
-| 3 | Any `Error` or `Invalid`, even alongside a violation. |
+| 3 | Invalid arguments, a report write failure or any `Error` or `Invalid`, even alongside a violation. |
 | 1 | Any `Violated`, even alongside `Unknown(timeout)`. |
 | 2 | Any `Unknown` or a `NoTargets` run. |
 | 0 | At least one goal and every goal `Proven`. `Skipped` contributes no goals. |
 
-Help exits 0 without analyzing any packages. To reproduce the mixed
-case deterministically, run the [regression test](../../cmd/goproof/failures_test.go)
+### Mixed results
+
+To reproduce a mixed result, run the [regression test](../../cmd/goproof/failures_test.go)
 with controlled solver responses and time. It checks a confirmed
 violation in `p.Defect`, an open timeout in `p.Checked` and **report exit
 code 1**. The test process itself exits 0 when those assertions pass.
 
 ```sh
 # check mixed exit=0 expect=mixed-pass
-go test -count=1 -v -run '^TestFailureSolverOutcomes$/^violation_then_timeout$' ./cmd/goproof
+src=$(go list -m -f '{{.Dir}}' github.com/iishabakaev/goproof@latest)
+(
+    cd "$src" &&
+    go test -count=1 -v \
+        -run '^TestFailureSolverOutcomes$/^violation_then_timeout$' \
+        ./cmd/goproof
+)
 ```
 
-The CLI package has only unannotated functions. Expect `Skipped` entries
-and `summary: NoTargets` (exit 2).
+### No contracts
+
+Make a copy of Allocate without its contract. Expect `Skipped` and
+`summary: NoTargets` (exit 2).
 
 ```sh
 # check no-targets exit=2 expect=no-targets
-./goproof ./cmd/goproof
+mkdir plain
+sed '/^\/\/proof:/d' examples/allocate/allocate.go > plain/allocate.go
+goproof ./plain
 ```
 
-Finally, restrict `PATH` for one command to the Go installation's binary
+### Missing Z3
+
+This example applies to the **external Z3 build**. The bundle proves
+the four goals even when `z3` is absent from `PATH`. If the bundle
+reports `prepare bundled Z3`, check permissions and free space in your
+temporary directory.
+
+Restrict `PATH` for one command to the Go installation's binary
 directory, assuming it contains no Z3. Allocate needs a precondition
 query, so expect `Error` with `preconditions: z3:`, a missing executable
 diagnostic and `incomplete=true` (exit 3).
 
 ```sh
 # check missing-z3 exit=3 expect=missing-z3
-CGO_ENABLED=0 PATH="$(go env GOROOT)/bin" ./goproof ./examples/allocate
+cli=$(command -v goproof)
+CGO_ENABLED=0 PATH="$(go env GOROOT)/bin" "$cli" ./examples/allocate
 ```
 
 ## Path limit
@@ -203,22 +276,39 @@ runs out of time. It cannot raise the path limit. Simplify the branching
 and check the contract again. The path count does not bound recursion
 depth, formula length or the number of goals. It gives no memory guarantee.
 
-## Compare proof scope
+## JSON reports
 
-`-json` writes one UTF-8 JSON document (schema 1) to stdout, including
+Save a report with `goproof -json ./examples/allocate > allocate.json`.
+GoProof writes one UTF-8 JSON document (schema 1) to stdout, including
 on analysis failure. The [analysis exit codes](#exit-codes) still apply.
 Help and argument errors are outside the format. A write failure exits 3.
-Check `status`, `incomplete` and `counts` for annotated and skipped functions,
-goals by status and open goals. Inspect each package's files and functions
-for signatures, requirements, goals, diagnostics and witnesses. Integer
-witness values are decimal strings to preserve all bits. Protect reports
-because diagnostics and `GOFLAGS` can expose local paths.
+
+| To find | Read |
+| --- | --- |
+| Overall result and unresolved goals | `status`, `incomplete`, `counts.open` and `counts.byStatus` |
+| How much code was checked | `counts.annotated`, `counts.skipped`, `counts.goals` and `packages[].files` |
+| Tool versions and target | `goproof`, `build` and `solver` |
+| Preconditions and postconditions | Each entry in `packages[].functions` has `requires` and `goals` arrays. |
+| A counterexample | Under the failed goal, each entry in `witnesses` has `inputs`, `branches`, `returnPos` and `result`. |
+
+Integer witness values are decimal strings to preserve all bits. Boolean
+values are JSON Booleans. Check `diagnostics` at the report, package,
+function and goal levels. Protect reports because diagnostics and
+`build.goFlags` can expose local paths. See the [complete example](../../internal/report/testdata/proven.json)
+and [field definitions](../../internal/report/schema.go).
+
+## Compare proof scope
+
+Deleting one `ensures` line can leave both revisions with a `Proven`
+summary. Use `-compare` to detect the change. Generate one pair of reports
+per target using the same GoProof binary. Compare each pair only after both
+analysis commands exit 0.
 
 ### Create a baseline
 
-Start in the disposable repository copy above at a reviewed commit.
-This example copies just Allocate into a small module. In CI, use a
-trusted job with a clean checkout of the accepted SHA. Pin the host
+Start in the [example module](#check-two-targets). This exercise copies
+just Allocate into a second module. In CI, use a trusted job with a
+clean copy of your own project's accepted revision. Pin the host
 binary, Go and Z3. Keep the same relative package patterns and build
 settings on both sides. Stop on any failed setup or proof command.
 
@@ -228,7 +318,10 @@ mkdir accepted baseline
 echo 'module example.org/quota' > accepted/go.mod
 cp examples/allocate/allocate.go accepted/
 for arch in 386 amd64; do
-  (cd accepted && GOOS=linux GOARCH="$arch" CGO_ENABLED=0 ../goproof -json .) > "baseline/$arch.json" || exit 1
+  (
+    cd accepted &&
+      GOOS=linux GOARCH="$arch" CGO_ENABLED=0 goproof -json .
+  ) > "baseline/$arch.json" || exit 1
 done
 ```
 
@@ -250,7 +343,10 @@ mkdir candidate reports
 cp accepted/go.mod candidate/
 sed '10d' accepted/allocate.go > candidate/allocate.go
 for arch in 386 amd64; do
-  (cd candidate && GOOS=linux GOARCH="$arch" CGO_ENABLED=0 ../goproof -json .) > "reports/$arch.json" || exit 1
+  (
+    cd candidate &&
+      GOOS=linux GOARCH="$arch" CGO_ENABLED=0 goproof -json .
+  ) > "reports/$arch.json" || exit 1
 done
 ```
 
@@ -259,12 +355,12 @@ separately and expect exit 1 twice.
 
 ```sh
 # check compare386 exit=1 expect=lost-goal
-./goproof -compare baseline/386.json reports/386.json
+goproof -compare baseline/386.json reports/386.json
 ```
 
 ```sh
 # check compareamd64 exit=1 expect=lost-goal
-./goproof -compare baseline/amd64.json reports/amd64.json
+goproof -compare baseline/amd64.json reports/amd64.json
 ```
 
 ```text

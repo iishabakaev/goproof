@@ -135,7 +135,7 @@ func TestCompareConditions(t *testing.T) {
 	d := compareFixture(t)
 	f := &d.Packages[0].Functions[1]
 	f.Pos.Line = 10
-	f.Requires = []JSONCondition{{"x >= 0", JSONPosition{"p.go", 7, 1}}}
+	f.Requires = []JSONCondition{{Expr: "x >= 0", Pos: JSONPosition{File: "p.go", Line: 7, Byte: 1}}}
 	f.Goals[0].Expr = "r == x - -0"
 	base := compareData(t, d)
 	f.Pos.Line++
@@ -163,7 +163,7 @@ func TestCompareDeclarations(t *testing.T) {
 	base := compareData(t, d)
 	p := &d.Packages[0]
 	f := &p.Functions[1]
-	f.Signature.Inputs = append(f.Signature.Inputs, JSONParameter{"flag", "bool"})
+	f.Signature.Inputs = append(f.Signature.Inputs, JSONParameter{Name: "flag", Type: "bool"})
 	expectComparison(t, base, compareData(t, d), 1, "F signature", "flag bool")
 	f.Signature.Inputs = f.Signature.Inputs[:1]
 	p.Files = []string{"q.go"}
@@ -233,7 +233,7 @@ func TestCompareSpecialNames(t *testing.T) {
 	p.Functions[2].Name = "_"
 	expectComparison(t, base, compareData(t, d), 3, "duplicate function")
 	p.Functions[2].Name = "Normal"
-	p.Functions[2].Pos = JSONPosition{"p.go", 5, 15}
+	p.Functions[2].Pos = JSONPosition{File: "p.go", Line: 5, Byte: 15}
 	expectComparison(t, base, compareData(t, d), 3, "position")
 }
 
@@ -250,7 +250,7 @@ func TestCompareDirectiveWhitespace(t *testing.T) {
 	d := compareFixture(t)
 	f := &d.Packages[0].Functions[1]
 	f.Pos.Line = 7
-	f.Requires = []JSONCondition{{"x >= 0", JSONPosition{"p.go", 6, 1}}}
+	f.Requires = []JSONCondition{{Expr: "x >= 0", Pos: JSONPosition{File: "p.go", Line: 6, Byte: 1}}}
 	base := compareData(t, d)
 	for kind, expr := range map[string]*string{"requires": &f.Requires[0].Expr, "ensures": &f.Goals[0].Expr} {
 		t.Run(kind, func(t *testing.T) {

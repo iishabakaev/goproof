@@ -10,6 +10,7 @@
 /goproof
 /goproof.exe
 /public/
+/dist/
 *.test
 /coverage.out
 /coverage.html
@@ -19,6 +20,7 @@ __pycache__/
 
 # Scratch modules and packages created by the guide
 /demo/
+/consumer/
 /width/
 /quota/
 /allocate-demo.*/

@@ -19,7 +19,7 @@ import (
 
 // WriteJSON writes a single snapshot of Summarize without querying the solver.
 func WriteJSON(w io.Writer, s Summary, run Run) error {
-	d, err := document(s, run)
+	d, err := Snapshot(s, run)
 	if err != nil {
 		return err
 	}
@@ -35,7 +35,8 @@ func WriteJSON(w io.Writer, s Summary, run Run) error {
 	return err
 }
 
-func document(s Summary, run Run) (Document, error) {
+// Snapshot builds the public result without retaining the loaded syntax trees.
+func Snapshot(s Summary, run Run) (Document, error) {
 	b := s.Load.Build
 	d := Document{Schema: SchemaVersion, GoProof: run.GoProofVersion, Status: s.Status, Incomplete: s.Incomplete,
 		Build:       JSONBuild{Tags: append([]string{}, b.Tags...), Patterns: append([]string{}, b.Patterns...)},
@@ -102,7 +103,9 @@ func document(s Summary, run Run) (Document, error) {
 			if d.Solver.Version != nil && *d.Solver.Version != f.Version {
 				versionsDiffer = true
 			}
-			d.Solver.Version = &f.Version
+			// A pointer into f would keep its package and syntax trees alive
+			// for as long as a caller holds the report.
+			d.Solver.Version = new(f.Version)
 		}
 		if f.Parameters != nil {
 			if params != nil && !slices.Equal(params, f.Parameters) {
@@ -115,7 +118,7 @@ func document(s Summary, run Run) (Document, error) {
 		d.Solver.Version = nil
 	}
 	if params != nil && !parametersDiffer {
-		d.Solver.Parameters = params
+		d.Solver.Parameters = slices.Clone(params)
 	}
 	for _, f := range s.Functions {
 		fn, err := jsonFunction(f, b.IntBits)
@@ -151,7 +154,7 @@ func document(s Summary, run Run) (Document, error) {
 }
 
 func position(p token.Position) JSONPosition {
-	return JSONPosition{filepath.Base(p.Filename), p.Line, p.Column}
+	return JSONPosition{File: filepath.Base(p.Filename), Line: p.Line, Byte: p.Column}
 }
 
 func diagnostic(d targets.Diagnostic) JSONDiagnostic {
@@ -193,7 +196,7 @@ func sortRecords[T any](items []T, pos func(T) JSONPosition) {
 }
 
 func condition(c targets.Condition) JSONCondition {
-	return JSONCondition{c.Directive.Expr, position(c.Position)}
+	return JSONCondition{Expr: c.Directive.Expr, Pos: position(c.Position)}
 }
 
 func jsonFunction(f Function, bits int) (JSONFunction, error) {
@@ -206,9 +209,9 @@ func jsonFunction(f Function, bits int) (JSONFunction, error) {
 	}
 	if src.Status != targets.Skipped && sig.Recv() == nil && sig.TypeParams().Len() == 0 && !sig.Variadic() && sig.Results().Len() == 1 && sig.Results().At(0).Name() != "" {
 		r := sig.Results().At(0)
-		fn.Signature = &JSONSignature{Inputs: []JSONParameter{}, Result: JSONParameter{r.Name(), r.Type().String()}}
+		fn.Signature = &JSONSignature{Inputs: []JSONParameter{}, Result: JSONParameter{Name: r.Name(), Type: r.Type().String()}}
 		for p := range sig.Params().Variables() {
-			fn.Signature.Inputs = append(fn.Signature.Inputs, JSONParameter{p.Name(), p.Type().String()})
+			fn.Signature.Inputs = append(fn.Signature.Inputs, JSONParameter{Name: p.Name(), Type: p.Type().String()})
 		}
 	}
 	for _, issue := range src.Diagnostics {
@@ -230,7 +233,7 @@ func jsonFunction(f Function, bits int) (JSONFunction, error) {
 		results[g.Key] = g
 	}
 	for _, c := range src.Goals {
-		g := JSONGoal{JSONCondition: condition(c), Status: Error, Diagnostics: []JSONDiagnostic{}, Witnesses: []JSONWitness{}}
+		g := JSONGoal{Condition: condition(c), Status: Error, Diagnostics: []JSONDiagnostic{}, Witnesses: []JSONWitness{}}
 		if result, ok := results[c.Key]; ok {
 			switch status := Status(result.Status); status {
 			case Proven, Violated, Unknown, Invalid, Error:
@@ -240,7 +243,7 @@ func jsonFunction(f Function, bits int) (JSONFunction, error) {
 				g.Diagnostics = append(g.Diagnostics, JSONDiagnostic{Message: result.Reason.Error(), Pos: &g.Pos})
 			}
 			for _, issue := range result.Issues {
-				g.Diagnostics = append(g.Diagnostics, JSONDiagnostic{Message: issue.Reason.Error(), Pos: new(position(issue.ReturnPos)), PathIndex: &issue.PathIndex, Status: Status(issue.Status)})
+				g.Diagnostics = append(g.Diagnostics, JSONDiagnostic{Message: issue.Reason.Error(), Pos: new(position(issue.ReturnPos)), PathIndex: new(issue.PathIndex), Status: Status(issue.Status)})
 			}
 			for _, w := range result.Witnesses {
 				record, err := jsonWitness(src, w, bits)
@@ -287,7 +290,7 @@ func jsonWitness(f targets.Function, w *witness.Witness, bits int) (JSONWitness,
 		if err != nil {
 			return JSONWitness{}, err
 		}
-		out.Inputs = append(out.Inputs, JSONInput{p.Name(), v})
+		out.Inputs = append(out.Inputs, JSONInput{Name: p.Name(), Value: v})
 	}
 	pkg := f.Package
 	for _, b := range w.Path.Branches {
@@ -295,7 +298,10 @@ func jsonWitness(f targets.Function, w *witness.Witness, bits int) (JSONWitness,
 		end := pkg.FileSet.PositionFor(b.Cond.End(), false)
 		for _, file := range pkg.Files {
 			if file.Name == start.Filename {
-				out.Branches = append(out.Branches, JSONBranch{JSONCondition{string(file.Source[start.Offset:end.Offset]), position(start)}, b.Taken})
+				out.Branches = append(out.Branches, JSONBranch{
+					Condition: JSONCondition{Expr: string(file.Source[start.Offset:end.Offset]), Pos: position(start)},
+					Taken:     b.Taken,
+				})
 				break
 			}
 		}

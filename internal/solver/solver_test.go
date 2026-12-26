@@ -9,10 +9,28 @@ import (
 	"math/big"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestExecutableScope(t *testing.T) {
+	parent := t.Context()
+	missing := filepath.Join(t.TempDir(), "missing-z3")
+	ctx, cancel := context.WithTimeout(WithExecutable(parent, missing), time.Minute)
+	defer cancel()
+	if Executable(parent) != "z3" || Executable(ctx) != missing {
+		t.Fatal("solver override escaped its invocation or was lost at the deadline")
+	}
+	if result, err := Query(ctx, "", nil); err == nil || result.Status != Error || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("standalone query: %+v, %v", result, err)
+	}
+	err := WithSession(ctx, "", func(*Session) { t.Fatal("unexpected fallback solver") })
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("session: %v", err)
+	}
+}
 
 func TestZ3(t *testing.T) {
 	if _, err := exec.LookPath("z3"); err != nil {

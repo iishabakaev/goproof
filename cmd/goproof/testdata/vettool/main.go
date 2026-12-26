@@ -2,13 +2,11 @@
 package main
 
 import (
-	"time"
-
 	"golang.org/x/tools/go/analysis/singlechecker"
 
-	"github.com/iishabakaev/goproof/internal/analyzer"
+	"github.com/iishabakaev/goproof"
 )
 
 func main() {
-	singlechecker.Main(analyzer.New(30*time.Second, nil))
+	singlechecker.Main(goproof.NewAnalyzer(goproof.DefaultTimeout))
 }

@@ -192,7 +192,7 @@ func TestSmallWidth(t *testing.T) {
 	f := target(t, 32, `//proof:ensures r == x + 1
 //proof:ensures r <= x
 func F(x int)(r int){return x+1}`)
-	e, err := newEncoder(t.Context(), f, 4)
+	e, err := newEncoder(t.Context(), f, 4, false)
 	if err != nil {
 		t.Fatal(err)
 	}

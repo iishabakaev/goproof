@@ -1,58 +1,146 @@
-# Add GoProof to golangci-lint
+# golangci-lint plugin
 
-Build a custom linter from your GoProof checkout, then run it in a separate
-Go module. The plugin runs inside the linter and starts Z3 for solver queries.
-Only the [CI proof check](#require-proofs-in-ci) needs the GoProof CLI.
+Build a custom linter to see contract violations alongside other lint
+issues. A package without contracts can pass lint. Use the
+[CLI in CI](#require-proofs-in-ci) to require at least one goal and a
+proof for every goal. The plugin runs without a separate `goproof`
+executable. Choose the bundled linter or build the module plugin with
+an existing Z3 installation.
 
-Start with Git and follow [step 1 of the quickstart](quickstart.md#1-set-up-go-and-z3)
-for Go 1.27.5 and Z3 5.4.1. Keep both on `PATH`. Run each block separately
-from the root of a fresh GoProof checkout in a POSIX shell. The build needs
-network access to fetch golangci-lint and its dependencies.
+## Run the bundled linter
+
+Use `custom-gcl-<os>-<arch>` (`.exe` on Windows) for the machine running
+the linter. It contains golangci-lint v2.16.0, GoProof and Z3 5.4.1.
+Download it from [GoProof v1.0.0](https://github.com/iishabakaev/goproof/releases/tag/v1.0.0).
+The linter has the same [host requirements](quickstart.md#single-file-cli-with-z3)
+as the CLI.
+
+Put the binary and [`.golangci.yml`](../../examples/golangci-lint/.golangci.yml)
+in your project root. If you have lint settings already, merge the
+`goproof` entries shown below. In a POSIX shell, run
+
+```sh
+lint="./custom-gcl-$(go env GOHOSTOS)-$(go env GOHOSTARCH)"
+chmod +x "$lint"
+"$lint" run ./...
+```
+
+On Windows x86-64, run `.\custom-gcl-windows-amd64.exe run ./...`.
+With the binary ready, you can skip `.custom-gcl.yml`, the build step
+and installing Z3. Your project's `go.mod` stays unchanged.
+
+The [custom linter sources](https://github.com/iishabakaev/goproof/releases/download/v1.0.0/custom-gcl-source.zip)
+include the modified golangci-lint code, vendored dependencies, licenses
+and rebuild instructions in `BUILD.md`. Use the matching Go module ZIP
+from the same release to supply GoProof and Z3.
+
+To include the solver in a custom build with other plugins, unpack the
+[bundled Go module](library.md#build-z3-into-your-application). In the
+plugin entry below replace `version: latest` with `path: ../goproof-go-darwin-arm64`
+or the path to your unpacked module. Keep the top-level linter version.
+
+## Use the published module
+
+You can run GoProof in your project without a GoProof checkout or a
+change to your `go.mod`. The [module plugin builder](https://golangci-lint.run/docs/plugins/module-plugins/)
+uses Git to fetch golangci-lint itself and Go modules to fetch the plugin.
+Have Git, Go and [Z3](quickstart.md#1-set-up-go-and-z3) on `PATH`. The
+example was tested with Go 1.27.5 and Z3 5.4.1.
+
+Save this as [`.custom-gcl.yml`](../../examples/golangci-lint/.custom-gcl.yml)
+in your project root.
+
+```yaml
+version: v2.16.0
+plugins:
+  - module: github.com/iishabakaev/goproof
+    version: latest
+    import: github.com/iishabakaev/goproof/plugin
+```
+
+For reproducible builds, replace `latest` with a published tag or the
+exact version printed by
+`go list -m -f '{{.Version}}' github.com/iishabakaev/goproof@latest`.
+
+This [`.golangci.yml`](../../examples/golangci-lint/.golangci.yml)
+enables only GoProof. If you already have a configuration, add `goproof`
+to your enabled linters and merge its `custom` entry under `linters.settings`.
+
+```yaml
+version: "2"
+run:
+  tests: false
+linters:
+  default: none
+  enable: [goproof]
+  settings:
+    custom:
+      goproof:
+        type: module
+        settings:
+          budget: 30s
+  exclusions:
+    generated: disable
+issues:
+  uniq-by-line: false
+  max-issues-per-linter: 0
+  max-same-issues: 0
+```
 
 ## Build the custom linter
 
-The [build file](../../examples/golangci-lint/.custom-gcl.yml) pins v2.16.0.
-Its `plugins` entry sets `path: ../..` relative to the example directory,
-pointing at the local GoProof module. If you move the file, adjust that
-path to the checkout root and keep the import
-`github.com/iishabakaev/goproof/plugin`. Rebuild after changing plugin code.
+Build once, then run the new binary from your project root.
 
 ```sh
-# check build-plugin exit=0 expect=lint-version
-(
-    export GOENV=off GOWORK=off GOTOOLCHAIN=local GOFLAGS='' CGO_ENABLED=0
-    unset GOOS GOARCH
-    cd examples/golangci-lint
-    go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 custom
-    ./custom-gcl version
-)
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 custom
+./custom-gcl run ./...
 ```
 
-Look for `v2.16.0-custom-gcl-` followed by a build identifier. Use this
-binary for every run. A stock binary can report `plugin "goproof" not found`.
+If you have golangci-lint v2.16.0 installed, the first command can be
+`golangci-lint custom`. Rebuild when you change the plugin version.
+The stock linter does not include GoProof. For automated checks, review
+[source selection and caches](#source-selection-and-caches) and
+[how to require proofs](#require-proofs-in-ci).
 
 ## Check another module
 
-Create a module with its own `go.mod` and copy the
-[run configuration](../../examples/golangci-lint/.golangci.yml) into it.
-The module needs no GoProof dependency.
+The binary already contains GoProof. Copy just the run settings from
+`.golangci.yml` to the other module and run `/path/to/custom-gcl run ./...`
+from that module's root. The project needs no GoProof dependency.
+
+Expect exit 0 for a clean run. If a promise fails, a `Violated` issue
+identifies the contract, the return statement and a concrete input. A
+`//line` directive can affect the location printed by the driver. Look in
+the message for the physical file, line and column. The
+[plugin walkthrough](../../examples/golangci-lint/README.md#check-another-module)
+shows two failed promises at the same return.
+
+## Require proofs in CI
+
+A package without contracts can pass lint. To require a proof, install
+the standalone CLI and run it as a separate step on the revision under
+review. Use the same target, tags and packages for both checks. If
+the job uses a bundle named `goproof`, skip the installation line.
 
 ```sh
-# check prepare-module exit=0 expect=ok
-mkdir quota
-cp examples/allocate/allocate.go examples/golangci-lint/.golangci.yml quota/
-(cd quota && GOWORK=off go mod init example.org/quota)
+go install github.com/iishabakaev/goproof/cmd/goproof@latest
+goproof ./...
 ```
 
-The example enables only `goproof` with `linters.default: none` and
-`linters.enable: [goproof]`. It sets `linters.settings.custom.goproof.type`
-to `module`. Run [check.sh](../../examples/golangci-lint/check.sh) from the
-package directory. It checks `.` with the stock Go toolchain, `GOWORK=off`,
-no extra tags and the example configuration. Keep the files, configuration
-and environment fixed throughout each run. The script creates fresh Go and
-linter caches each time. A warm cache can bypass the analyzer entirely.
+For repeatable CI runs, pin the same published GoProof version in the
+installation command and the plugin configuration. A
+[CLI exit of 0](cli.md#exit-codes) requires at least one goal and every
+goal proven. Removing every contract gives `NoTargets` and exit 2.
+Removing just one contract can still leave exit 0. Use
+[report comparison](cli.md#compare-proof-scope) with a version that
+supports `-compare` to catch that change.
 
-The script checks the effective `go env GOFLAGS` before running either tool.
+## Source selection and caches
+
+The [contributor walkthrough](../../examples/golangci-lint/README.md#test-local-plugin-changes)
+uses [`check.sh`](../../examples/golangci-lint/check.sh) to check one
+package in a controlled environment. The script checks the effective
+`go env GOFLAGS` before running either tool.
 It rejects **all** nonempty flags, including overlays, and any configured
 or installed `gopackagesdriver`. Do not clear flags to bypass this check.
 With an overlay the linter can read the old file from disk for both the
@@ -66,90 +154,35 @@ different file selection. Ordinary generated Go files remain in scope.
 Direct invocations skip these safeguards. For other package patterns or
 build settings, repeat the preflight with the same selection as the driver.
 
-A `//line` directive can change the location printed by the driver. Look
-inside the message for the physical file, line and column, including the
-unsupported operation for `Unknown`. A violation gives both the contract
-and return locations.
+The plugin runs inside the linter and reuses one Z3 process for all
+queries in a function. Within one linter process, all packages share
+a limit of eight concurrent checks or `GOMAXPROCS`, whichever is lower.
 
-```sh
-# check lint-clean exit=0 expect=lint-clean
-(cd quota && sh ../examples/golangci-lint/check.sh lint)
-```
+The script creates fresh Go and linter caches each time. A warm linter
+cache can bypass the analyzer entirely.
 
-Expect exit 0 and no issues. Now make the rejection branch grant the
-request. Pin the inputs in the copy so the witness is reproducible.
-
-```sh
-# check break-quota exit=0 expect=ok
-sed -e 's/used >= 0/used == 8/' -e 's/limit >= used/limit == 10/' \
-    -e 's/amount >= 0/amount == 5/' -e 's/return used$/return used + amount/' \
-    examples/allocate/allocate.go > quota/allocate.go
-```
-
-```sh
-# check lint-broken exit=1 expect=lint-violations
-(cd quota && sh ../examples/golangci-lint/check.sh lint)
-```
-
-Expect exit 1 and **two** `Violated` issues from `goproof`. At
-`allocate.go:8:1`, the result exceeds the limit. At `11:1`, the promise
-to leave usage unchanged fails. Both point to the return at `14:3`.
-With `used=8 limit=10 amount=5`, the branch `amount > limit-used` is true.
-The return gives 13 instead of 8.
-
-## Require proofs in CI
-
-For this demo only, restore the full input domain and the correct return.
-
-```sh
-# check restore-quota exit=0 expect=ok
-cp examples/allocate/allocate.go quota/
-```
-
-In CI, run the CLI on the revision under review as a separate required
-step with the same target, tags and package selection as the linter.
-
-```sh
-# check prove-quota exit=0 expect=proven4
-CGO_ENABLED=0 go build -o goproof ./cmd/goproof
-(cd quota && sh ../examples/golangci-lint/check.sh prove)
-```
-
-Expect four `Proven` goals and exit 0. To see why lint alone is insufficient,
-remove the contracts from the copy.
-
-```sh
-# check remove-contracts exit=0 expect=ok
-sed '/^\/\/proof:/d' examples/allocate/allocate.go > quota/allocate.go
-```
-
-```sh
-# check lint-plain exit=0 expect=lint-clean
-(cd quota && sh ../examples/golangci-lint/check.sh lint)
-```
-
-```sh
-# check prove-plain exit=2 expect=no-targets
-(cd quota && sh ../examples/golangci-lint/check.sh prove)
-```
-
-The linter still exits 0 without issues. The CLI reports `Skipped` for
-`Allocate` and `NoTargets` overall (exit 2). A [CLI exit of 0](cli.md#exit-codes)
-requires at least one goal and every goal proven. Review the goal list
-and preconditions too. Other proven goals can mask a deleted contract.
+Within one process, an analyzer can reuse up to 1,024 fully proven results.
+Reuse requires matching parameter and result declarations, body, contract
+directives and target `int` width. Each pass still validates the current
+sources and type information. Violations always need a fresh check.
+Starting a new linter process discards this in-memory cache. The linter's
+own package cache is separate.
 
 ## Troubleshoot a run
 
-Start from the original module in [Check another module](#check-another-module).
-Restore `quota/allocate.go` from the example before testing settings.
+Try these checks on a package with a contract. The expected counts and
+positions below refer to the original [Allocate example](../../examples/allocate/allocate.go).
 
 - **Budget.** Edit `linters.settings.custom.goproof.settings.budget` in
-  `quota/.golangci.yml`. This Go duration defaults to `30s` per function.
+  `.golangci.yml`. This Go duration defaults to `30s` per function.
   Try `1m` for a longer check. With `0s`, expect four `Unknown(timeout)`
   issues and exit 1. If configuration fails (exit 3), remove unknown
   keys and replace negative or malformed values such as `-1s` or `xyz`
   with `30s`. Only `budget` is supported under plugin settings.
-- **Missing or changed Z3.** A missing executable gives an `Error` at
+- **Bundled Z3.** If the solver cannot start, check the host architecture
+  and whether the temporary directory allows execution. A bundle never
+  falls back to another solver on `PATH`.
+- **Missing or changed external Z3.** A missing executable gives an `Error` at
   `12:1` when checking preconditions (lint exit 1). Check `command -v z3`
   and `z3 -version` in the linter environment. Restore the quickstart
   environment or put the intended solver first on `PATH` and rerun with

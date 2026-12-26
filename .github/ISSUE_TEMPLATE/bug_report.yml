@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a verification, diagnostic, installation or integration problem.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a security issue, follow the [security policy](https://github.com/iishabakaev/goproof/security/policy).
+        Remove private paths, source, flags and credentials from public reports.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproducer
+      description: Include the Go function with its contracts and the command, API call or plugin settings.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual results
+      description: Include the status, exit code or diagnostics. If a counterexample is wrong, show the result of the same input in Go.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Versions and target
+      description: Include the GoProof version or commit, go version, z3 -version, GOOS, GOARCH, CGO_ENABLED and build tags when applicable.

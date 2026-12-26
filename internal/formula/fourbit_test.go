@@ -24,14 +24,23 @@ func TestFourBit(t *testing.T) {
 	}
 	for _, ex := range fourbit.Examples(t) {
 		t.Run(ex.Name, func(t *testing.T) {
-			e, err := newEncoder(t.Context(), target(t, 32, ex.Source), 4)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// Amortize process startup. Every input has its own declarations,
-			// no precondition is asserted and no model chooses the input.
-			for rows := range slices.Chunk(ex.Rows, 128) {
-				checkRows(t, e, rows)
+			f := target(t, 32, ex.Source)
+			for _, linear := range []bool{false, true} {
+				e, err := newEncoder(t.Context(), f, 4, linear)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Every input has its own declarations. No precondition is
+				// asserted and no model chooses the input.
+				// Smaller batches keep the integer solver's independent
+				// modular constraints inexpensive.
+				batch := 128
+				if linear {
+					batch = 16
+				}
+				for rows := range slices.Chunk(ex.Rows, batch) {
+					checkRows(t, e, rows)
+				}
 			}
 			t.Logf("w=4 %s: %d inputs", ex.Name, len(ex.Rows))
 		})
@@ -58,7 +67,7 @@ func checkRows(t *testing.T, e *Encoder, rows []fourbit.Row) {
 	}
 	// The guards are observed separately, even when both returns agree.
 	header := e.Header + bind(branch.Body.List[0], "outYes") + bind(stmts[1], "outNo") +
-		e.Output.declaration() + fmt.Sprintf("(assert (= %s (ite %s outYes outNo)))\n", e.Output.Name, yes)
+		e.Output.declaration(e.linear) + fmt.Sprintf("(assert (= %s (ite %s outYes outNo)))\n", e.Output.Name, yes)
 
 	var script strings.Builder
 	var variables []solver.Variable
@@ -84,13 +93,17 @@ func checkRows(t *testing.T, e *Encoder, rows []fourbit.Row) {
 		for j, x := range row.Inputs {
 			lit := fmt.Sprint(x)
 			if n, ok := x.(int); ok {
-				lit = fmt.Sprintf("(_ bv%d 4)", n&15)
+				if e.linear {
+					lit = integer(int64(n))
+				} else {
+					lit = fmt.Sprintf("(_ bv%d 4)", n&15)
+				}
 			}
 			fmt.Fprintf(&script, "(assert (= %s%s %s))\n", prefix, e.Inputs[j].Name, lit)
 		}
 		probe := func(label string, v term, want any) {
 			s := Symbol{fmt.Sprintf("v%d", len(variables)), v.bits}
-			script.WriteString(s.declaration())
+			script.WriteString(s.declaration(e.linear))
 			fmt.Fprintf(&script, "(assert (= %s %s))\n", s.Name, rename.Replace(v.text))
 			variables = append(variables, solver.Variable{Name: s.Name, Width: s.Bits})
 			checks = append(checks, check{row.Inputs, label, want})
@@ -109,7 +122,15 @@ func checkRows(t *testing.T, e *Encoder, rows []fourbit.Row) {
 			probe(x.String(), terms[i], row.Want(x))
 		}
 	}
-	got, err := solver.Query(ctx, script.String(), variables)
+	var got solver.Result
+	var err error
+	if e.linear {
+		err = solver.WithSession(ctx, "", func(s *solver.Session) {
+			got, _ = s.Query(script.String(), variables) // WithSession returns query errors.
+		})
+	} else {
+		got, err = solver.Query(ctx, script.String(), variables)
+	}
 	if err != nil || got.Status != solver.Sat {
 		t.Fatalf("w=4 %s inputs %v..%v: want sat, got %s %s (%v)", e.fn.Decl.Name, rows[0].Inputs, rows[len(rows)-1].Inputs, got.Status, got.Reason, err)
 	}

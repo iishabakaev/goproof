@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,35 @@ import (
 	"github.com/iishabakaev/goproof/internal/solver"
 	"github.com/iishabakaev/goproof/internal/targets"
 )
+
+func TestProofCacheBound(t *testing.T) {
+	p := proofs{entries: make(map[string]cachedProof)}
+	good := Result{
+		Function: targets.Function{Goals: []targets.Condition{{}}},
+		Version:  "5.4.1",
+		Goals:    []Goal{{Status: Proven}},
+	}
+	for _, status := range []Status{Unknown, Invalid, Violated, Error} {
+		bad := good
+		bad.Goals = []Goal{{Status: status}}
+		p.remember(string(status), bad)
+	}
+	stopped := good
+	stopped.StopReason = context.DeadlineExceeded
+	p.remember("late", stopped)
+	if len(p.entries) != 0 {
+		t.Fatal(p.entries)
+	}
+	for i := range proofCapacity + 1 {
+		p.remember(strconv.Itoa(i), good)
+	}
+	if _, ok := p.lookup("0"); ok || len(p.entries) != proofCapacity {
+		t.Fatalf("oldest entry retained: %v, size %d", ok, len(p.entries))
+	}
+	if _, ok := p.lookup(strconv.Itoa(proofCapacity)); !ok {
+		t.Fatal("missing newest entry")
+	}
+}
 
 func load(t *testing.T, arch, src string) targets.Function {
 	t.Helper()

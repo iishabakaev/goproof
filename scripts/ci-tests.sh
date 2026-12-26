@@ -10,8 +10,8 @@ required_sources() {
 
 # go test возвращает 0 и при Skip, и при отсутствии теста.
 check_tests() {
-    jq -res --arg prefix "$(go list -m)/" --rawfile required "$1" '
-        def name: (.Package | ltrimstr($prefix)) + "/" + .Test;
+    jq -res --arg prefix "$(go list -m)" --rawfile required "$1" '
+        def name: ((.Package | ltrimstr($prefix)) + "/" + .Test) | ltrimstr("/");
         [.[] | select(.Test and .Action == "skip") | name] as $skipped |
         (($required | split("\n") | map(select(length > 0))) -
             [.[] | select(.Test and .Action == "pass") | name]) as $missing |

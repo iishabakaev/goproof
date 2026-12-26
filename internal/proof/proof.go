@@ -74,7 +74,8 @@ type Pair struct {
 	Candidate            *witness.Candidate // only for Candidate, still needs replay
 }
 
-// Check uses the caller's context throughout. A nil solve selects solver.Query.
+// Check uses the caller's context throughout. A nil solve runs one local
+// Z3 session per function. Custom solvers receive standalone QF_BV queries.
 // After satisfiable preconditions and complete coverage, visit receives each
 // pair synchronously in goal order, then paths.Walk order within each goal.
 // The caller must supply visit and may retain pairs across errors and timeouts.
@@ -90,12 +91,41 @@ func check(ctx context.Context, f targets.Function, solve Solve, visit func(Pair
 	if len(f.Goals) == 0 {
 		return result.stop(errors.New("proof: no goals"))
 	}
-	e, err := formula.New(ctx, f)
+	encode := formula.NewLinear
+	if solve != nil {
+		encode = formula.New
+	}
+	e, err := encode(ctx, f)
 	if err != nil {
 		return result.stop(err)
 	}
-
 	base := e.Header + "(assert " + e.P + ")\n"
+	if solve != nil {
+		return checkQueries(ctx, f, e, base, solve, visit, walk)
+	}
+
+	// Input bounds and preconditions are common to every obligation. Keep
+	// them outside push/pop. Coverage and each path still have their own scope.
+	err = solver.WithSession(ctx, base, func(s *solver.Session) {
+		result = checkQueries(ctx, f, e, "", func(_ context.Context, q Query) (solver.Result, error) {
+			return s.Query(q.Formula, q.Variables)
+		}, visit, walk)
+	})
+	if ctx.Err() != nil {
+		return result.stop(ctx.Err())
+	}
+	if err != nil && result.Status != Error {
+		stage := "solver shutdown"
+		if result.Status == "" {
+			stage = "preconditions"
+		}
+		return result.stop(fmt.Errorf("%s: z3: %w", stage, err))
+	}
+	return result
+}
+
+func checkQueries(ctx context.Context, f targets.Function, e *formula.Encoder, base string, solve Solve, visit func(Pair), walk walkFunc) Result {
+	var result Result
 	a, err := result.query(ctx, solve, Query{Kind: Preconditions, Formula: base})
 	if err != nil {
 		return result.stop(err)
@@ -167,13 +197,7 @@ func (r *Result) query(ctx context.Context, solve Solve, q Query) (solver.Result
 	if err := ctx.Err(); err != nil {
 		return solver.Result{}, err
 	}
-	var a solver.Result
-	var err error
-	if solve == nil {
-		a, err = solver.Query(ctx, q.Formula, q.Variables)
-	} else {
-		a, err = solve(ctx, q)
-	}
+	a, err := solve(ctx, q)
 	if q.Kind == Preconditions {
 		r.Version, r.Parameters = a.Version, slices.Clone(a.Parameters)
 	}

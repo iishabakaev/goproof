@@ -1,4 +1,4 @@
-// Package formula translates Ready functions to SMT-LIB terms in QF_BV.
+// Package formula translates Ready functions to SMT-LIB terms.
 // The caller combines branches and selects assertions for each solver query.
 package formula
 
@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"go/types"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 
@@ -23,40 +24,56 @@ type Symbol struct {
 	Bits int
 }
 
-func (s Symbol) declaration() string {
+func (s Symbol) declaration(linear bool) string {
 	sort := "Bool"
 	if s.Bits != 0 {
-		sort = fmt.Sprintf("(_ BitVec %d)", s.Bits)
+		sort = "Int"
+		if !linear {
+			sort = fmt.Sprintf("(_ BitVec %d)", s.Bits)
+		}
 	}
 	return fmt.Sprintf("(declare-const %s %s)\n", s.Name, sort)
 }
 
 type Encoder struct {
-	Header string   // input declarations only, the solver sets the logic
+	Header string   // input declarations and domain, the solver sets the logic
 	Inputs []Symbol // signature order
 	Output Symbol
 	P      string // conjunction of requires
 
-	fn    targets.Function
-	width int
-	names map[types.Object]Symbol
+	fn            targets.Function
+	width         int
+	names         map[types.Object]Symbol
+	linear        bool
+	half, modulus string
 }
 
+// New retains the QF_BV encoding for standalone solver queries.
 func New(ctx context.Context, fn targets.Function) (*Encoder, error) {
+	return newEncoder(ctx, fn, fn.IntBits, false)
+}
+
+// NewLinear uses mathematical integers with a bounded input domain. Only
+// arithmetic in the Go body wraps. Contracts use Int operations directly.
+func NewLinear(ctx context.Context, fn targets.Function) (*Encoder, error) {
+	return newEncoder(ctx, fn, fn.IntBits, true)
+}
+
+func newEncoder(ctx context.Context, fn targets.Function, width int, linear bool) (*Encoder, error) {
 	if fn.IntBits != 32 && fn.IntBits != 64 {
 		return nil, fmt.Errorf("invalid int width %d", fn.IntBits)
 	}
-	return newEncoder(ctx, fn, fn.IntBits)
-}
-
-func newEncoder(ctx context.Context, fn targets.Function, width int) (*Encoder, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if fn.Status != targets.Ready {
 		return nil, fmt.Errorf("function is not ready")
 	}
-	e := &Encoder{fn: fn, width: width, names: make(map[types.Object]Symbol)}
+	e := &Encoder{fn: fn, width: width, names: make(map[types.Object]Symbol), linear: linear}
+	if linear {
+		e.half = new(big.Int).Lsh(big.NewInt(1), uint(width-1)).String()
+		e.modulus = new(big.Int).Lsh(big.NewInt(1), uint(width)).String()
+	}
 	symbol := func(name string, v *types.Var) Symbol {
 		s := Symbol{Name: name}
 		if v.Type() == types.Typ[types.Int] {
@@ -72,7 +89,10 @@ func newEncoder(ctx context.Context, fn targets.Function, width int) (*Encoder, 
 		s := symbol("arg"+strconv.Itoa(len(e.Inputs)), v)
 		e.Inputs = append(e.Inputs, s)
 		e.names[v] = s
-		b.WriteString(s.declaration())
+		b.WriteString(s.declaration(linear))
+		if linear && s.Bits != 0 {
+			fmt.Fprintf(&b, "(assert (and (<= (- %s) %s) (< %s %s)))\n", e.half, s.Name, s.Name, e.half)
+		}
 	}
 	e.Header = b.String()
 	result := fn.Signature.Results().At(0)
@@ -126,7 +146,7 @@ func (e *Encoder) Return(ctx context.Context, x ast.Expr) (string, error) {
 	if t.bits != e.Output.Bits {
 		return "", fmt.Errorf("wrong return sort")
 	}
-	return e.Output.declaration() + "(assert (= " + e.Output.Name + " " + t.text + "))\n", nil
+	return e.Output.declaration(e.linear) + "(assert (= " + e.Output.Name + " " + t.text + "))\n", nil
 }
 
 // Goal returns Q_i in fn.Goals order. Use it with Return for the chosen path.
@@ -154,6 +174,23 @@ func (e *Encoder) condition(ctx context.Context, c *contract.Condition) (string,
 type term struct {
 	text string
 	bits int // zero for Bool
+}
+
+// For H = 2^(w-1), (x + H) mod 2H - H is the unique signed w-bit
+// representative, including for negative x and negation of MinInt.
+func (e *Encoder) arithmetic(text string, c *contract.Condition) term {
+	if c == nil {
+		text = "(- (mod (+ " + text + " " + e.half + ") " + e.modulus + ") " + e.half + ")"
+	}
+	return term{text, e.width}
+}
+
+func integer(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	if n < 0 {
+		return "(- " + s[1:] + ")"
+	}
+	return s
 }
 
 func (t term) extend(bits int) string {
@@ -189,6 +226,9 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 			if !ok || n < math.MinInt64>>(64-e.width) || n > math.MaxInt64>>(64-e.width) {
 				return term{}, fmt.Errorf("constant outside int%d", e.width)
 			}
+			if e.linear {
+				return term{integer(n), e.width}, nil
+			}
 			u := uint64(n) & ((uint64(1) << e.width) - 1)
 			return term{fmt.Sprintf("(_ bv%d %d)", u, e.width), e.width}, nil
 		}
@@ -204,6 +244,9 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 		}
 	case *ast.BasicLit:
 		if c != nil {
+			if e.linear {
+				return term{n.Value, e.width}, nil
+			}
 			// Parse accepts only decimal digits. 10^d < 2^(4d), plus a sign bit.
 			if len(n.Value) > (math.MaxInt-1)/4 {
 				return term{}, fmt.Errorf("literal width overflow")
@@ -222,6 +265,9 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 		case token.NOT:
 			return term{"(not " + a.text + ")", 0}, ctx.Err()
 		case token.SUB:
+			if e.linear {
+				return e.arithmetic("(- "+a.text+")", c), ctx.Err()
+			}
 			bits := a.bits
 			if c != nil {
 				if bits == math.MaxInt {
@@ -243,6 +289,15 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 		op, ok := operators[n.Op]
 		if !ok {
 			return term{}, fmt.Errorf("unsupported operator %s", n.Op)
+		}
+		if e.linear {
+			switch n.Op {
+			case token.ADD, token.SUB:
+				return e.arithmetic("("+n.Op.String()+" "+a.text+" "+b.text+")", c), ctx.Err()
+			case token.LSS, token.LEQ, token.GTR, token.GEQ:
+				op = n.Op.String()
+			}
+			return term{"(" + op + " " + a.text + " " + b.text + ")", 0}, ctx.Err()
 		}
 		bits := max(a.bits, b.bits)
 		result := 0

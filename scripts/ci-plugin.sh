@@ -12,7 +12,7 @@ trap 'rm -rf "$tmp"' EXIT
 # Собираем на хосте. Тесты анализатора и плагина сами выбирают цели.
 lint=examples/golangci-lint/custom-gcl
 (
-    cd examples/golangci-lint
+    cd examples/golangci-lint/local
     go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 custom --destination "$tmp"
 )
 "$tmp/custom-gcl" version | grep -F 'version v2.16.0-custom-gcl-'

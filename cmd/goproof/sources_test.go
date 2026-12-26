@@ -155,7 +155,7 @@ func testSources(t *testing.T, plugin bool) {
 					}
 					return
 				}
-				wantLog := strings.Repeat("-in -smt2\n", 3)
+				wantLog := "-in -smt2\n"
 				if missing || tc.reason != "" {
 					wantLog = ""
 				}

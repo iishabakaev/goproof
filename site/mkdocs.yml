@@ -1,9 +1,42 @@
 site_name: GoProof
+site_url: https://iishabakaev.github.io/goproof/
 repo_url: https://github.com/iishabakaev/goproof
+extra:
+  pages:
+    index.md:
+      label: GoProof
+      title: GoProof – Formal verification of Go contracts with Z3
+      description: "Check Go functions against contracts in //proof: comments. Prove postconditions or get a counterexample with inputs, branch decisions and the return value."
+    guide/README.md:
+      label: Guide
+      title: GoProof user guide – From Go contracts to CI
+      description: Learn to verify a Go function, reproduce a failure in a test and check contracts in CI with the GoProof CLI and golangci-lint plugin.
+    guide/quickstart.md:
+      label: Quickstart
+      title: GoProof quickstart – Run the CLI with bundled or external Z3
+      description: Choose the single-file CLI with Z3 or use go install. Verify four postconditions, break a return statement and replay the failure in a Go test.
+    guide/contracts.md:
+      label: Contracts
+      title: Write Go contracts with requires and ensures | GoProof
+      description: Specify preconditions and postconditions in Go comments. Learn which expressions GoProof supports and how int overflow differs on 32-bit and 64-bit targets.
+    guide/cli.md:
+      label: CLI
+      title: GoProof CLI reference – Flags, exit codes and JSON reports
+      description: Select Go packages and build targets, diagnose failed proofs and timeouts, and compare JSON reports to detect removed contracts in CI.
+    guide/library.md:
+      label: API
+      title: GoProof Go API – Check contracts in a test or build tool
+      description: Embed Z3 in a Go application or use an external solver. Inspect counterexamples and require a complete proof in a Go test.
+    guide/golangci-lint.md:
+      label: Plugin
+      title: Verify Go contracts with the GoProof plugin for golangci-lint
+      description: Use golangci-lint with GoProof and Z3 included or build the module plugin. Diagnose solver errors and require successful proofs in CI.
 docs_dir: ../docs
 site_dir: ../public/goproof
 strict: true
 plugins: []
+markdown_extensions:
+  - md_in_html
 hooks:
   - build.py
 theme:

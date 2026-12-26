@@ -73,7 +73,10 @@ exit 99
         )
         self.run_checker(
             0,
-            "examples run: 36",
+            "examples run: 42",
+            "install expected=0/ok actual=0/ok",
+            "embed expected=0/api-proven actual=0/api-proven",
+            "empty-selection expected=1/api-empty actual=1/api-empty",
             "baseline expected=0/base-json actual=0/base-json",
             "candidate expected=0/head-json actual=0/head-json",
             "compare386 expected=1/lost-goal actual=1/lost-goal",
@@ -89,11 +92,25 @@ exit 99
         page.write_text(page.read_text().replace("# check compare386", "# compare386"))
         self.run_checker(1, CLI, "compare386", "examples run: 0")
 
+    def test_module_plugin_examples(self):
+        page = (self.root / "docs/guide/golangci-lint.md").read_text()
+        example = Path("examples/golangci-lint")
+        for config in (".custom-gcl.yml", ".golangci.yml"):
+            contents = (example / config).read_text()
+            self.assertIn(f"```yaml\n{contents}```", page)
+        build = (example / ".custom-gcl.yml").read_text()
+        self.assertIn("    version: latest\n", build)
+        self.assertNotIn("path:", build)
+        self.assertEqual(
+            build.replace("version: latest", "path: ../../.."),
+            (example / "local/.custom-gcl.yml").read_text(),
+        )
+
     def test_wrong_change(self):
         guide.copy_module(Path.cwd(), self.root)
         page = self.root / CLI
         page.write_text(page.read_text().replace(
-            "./goproof -compare baseline/386.json reports/386.json",
+            "goproof -compare baseline/386.json reports/386.json",
             "echo 'example.org/quota.Allocate ensures - allocate.go:8:1 result <= limit (1 -> 0)'\nexit 1",
         ))
         self.run_checker(
@@ -193,6 +210,8 @@ summary: Proven functions=1 open=0 incomplete=false
 
     def test_unrelated_failures(self):
         for name, kind, output in (
+            ("embed", "api-proven", "NoTargets (0 goals)\n"),
+            ("empty-selection", "api-empty", "Error (0 goals)\n"),
             ("lint-broken", "lint-violations", 'plugin "goproof" not found'),
             (
                 "lint-broken",

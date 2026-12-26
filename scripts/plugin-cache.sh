@@ -40,6 +40,7 @@ while IFS= read -r line; do
         '(get-info :version)') echo "$SMT_VERSION" ;;
         '(check-sat)') echo unknown ;;
         '(get-info :reason-unknown)') echo '(:reason-unknown "mock limit")' ;;
+        '(echo "goproof-end")') echo goproof-end ;;
     esac
 done
 SH

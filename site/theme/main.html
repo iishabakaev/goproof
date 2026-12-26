@@ -1,22 +1,103 @@
+{%- set pages = config.extra.pages -%}
+{%- set info = pages[page.file.src_uri] -%}
+{%- set home = page.is_homepage -%}
+{%- set trail = nav.pages | selectattr("file.src_uri", "in", ["index.md", "guide/README.md", page.file.src_uri]) | list -%}
+{%- set sections = (page.toc | first).children if page.toc else [] -%}
+{%- macro contents() -%}
+  {% for section in sections %}
+  <a href="{{ section.url | e }}">{{ section.title | e }}</a>
+  {% endfor %}
+{%- endmacro -%}
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ page.title | e }} · GoProof</title>
+  <title>{{ info.title | e }}</title>
+  <meta name="description" content="{{ info.description | e }}">
+  <link rel="canonical" href="{{ page.canonical_url | e }}">
+  <link rel="icon" type="image/svg+xml" href="{{ 'mark.svg' | url }}">
   <link rel="stylesheet" href="{{ 'site.css' | url }}">
+  <meta property="og:type" content="{{ 'website' if home else 'article' }}">
+  <meta property="og:site_name" content="GoProof">
+  <meta property="og:title" content="{{ info.title | e }}">
+  <meta property="og:description" content="{{ info.description | e }}">
+  <meta property="og:url" content="{{ page.canonical_url | e }}">
+  <meta property="og:image" content="{{ config.site_url | e }}preview.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="GoProof showing a Go contract and a counterexample for Allocate">
+  <meta name="twitter:card" content="summary_large_image">
+  {% if home %}
+  <script type="application/ld+json">
+    {{ {"@context": "https://schema.org", "@type": "SoftwareSourceCode",
+        "name": config.site_name, "description": info.description,
+        "url": page.canonical_url, "codeRepository": config.repo_url,
+        "programmingLanguage": "Go"} | tojson }}
+  </script>
+  {% elif trail | length > 1 %}
+  <script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [
+      {% for item in trail %}
+      {{ {"@type": "ListItem", "position": loop.index, "name": pages[item.file.src_uri].label,
+          "item": item.canonical_url} | tojson }}{{ "," if not loop.last }}
+      {% endfor %}
+    ]}
+  </script>
+  {% endif %}
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
   <header>
-    <nav aria-label="Main">
-      {% for item in nav.pages %}
-      <a href="{{ item.url | url }}"{% if item == page %} aria-current="page"{% endif %}>{{ item.title | e }}</a>
-      {% endfor %}
-      <a href="{{ config.repo_url }}">GitHub</a>
+    <nav class="wrap top" aria-label="Main">
+      <a class="brand" href="{{ '' | url }}"{% if home %} aria-current="page"{% endif %}>
+        <img src="{{ 'mark.svg' | url }}" width="36" height="36" alt="">GoProof
+      </a>
+      <div class="sections">
+        {% for item in nav.pages if not item.is_homepage %}
+        <a href="{{ item.url | url }}"{% if item == page %} aria-current="page"{% endif %}>{{ pages[item.file.src_uri].label | e }}</a>
+        {% endfor %}
+      </div>
+      <a class="github" href="{{ config.repo_url }}">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
   </header>
-  <main class="{{ 'landing' if page.is_homepage else 'guide' }}">
+  <main id="main" class="{{ 'landing' if home else 'wrap guide' }}">
+    {% if home %}
     {{ page.content }}
+    {% else %}
+    <article>
+      <nav class="trail" aria-label="Breadcrumb">
+        {% for item in trail %}
+        {% if loop.last %}<span aria-current="page">{{ info.label | e }}</span>
+        {% else %}<a href="{{ item.url | url }}">{{ pages[item.file.src_uri].label | e }}</a>{% endif %}
+        {% endfor %}
+      </nav>
+      {% if sections %}
+      <details class="toc mobile">
+        <summary>On this page</summary>
+        {{ contents() }}
+      </details>
+      {% endif %}
+      {{ page.content }}
+      <nav class="pager" aria-label="Guide pages">
+        {% if page.previous_page %}<a href="{{ page.previous_page.url | url }}">← {{ pages[page.previous_page.file.src_uri].label | e }}</a>{% endif %}
+        {% if page.next_page %}<a rel="next" href="{{ page.next_page.url | url }}">{{ page.next_page.title | e }} →</a>{% endif %}
+      </nav>
+    </article>
+    {% if sections %}
+    <nav class="toc" aria-label="On this page">
+      <strong>On this page</strong>
+      {{ contents() }}
+    </nav>
+    {% endif %}
+    {% endif %}
   </main>
+  <footer>
+    <div class="wrap">
+      <a href="{{ '' | url }}">GoProof</a>
+      <a href="{{ config.repo_url }}/issues">Report an issue</a>
+      <a href="{{ 'sitemap.xml' | url }}">Sitemap</a>
+    </div>
+  </footer>
 </body>
 </html>

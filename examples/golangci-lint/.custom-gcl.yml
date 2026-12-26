@@ -1,5 +1,5 @@
 version: v2.16.0
 plugins:
   - module: github.com/iishabakaev/goproof
-    path: ../..
+    version: latest
     import: github.com/iishabakaev/goproof/plugin
