@@ -44,6 +44,13 @@ printf '%s\n' \
     cmd/goproof/TestCLISemanticsZ3/{386,amd64}/{flip,identity,exactContract,wrappedBody,unreachable,reachable,contradictoryRequires,contradictoryEnsures} \
     cmd/goproof/TestCLIAllocate/{386,amd64}/{original,alwaysUsed,restoredAfterUsed,alwaysSum,restoredAfterSum,sumGuard,restoredAfterGuard,exactFit,refusal,maxInt,restored} \
     cmd/goproof/TestCLIAllocate/amd64/maxInt32 \
+    cmd/goproof/TestCLISolverProcess/{deadline,stable,coverage,violation,mixed_timeout,mixed_protocol,no_targets} \
+    cmd/goproof/TestCLIJSON/{386,amd64}/{original,skipped,refusal,free,overflow,noTargets,timeout,conflict,missingZ3,loadError} \
+    cmd/goproof/TestCLIJSON/{386,amd64}/{unknownOverProven,violatedOverUnknown,invalidOverViolated,errorOverViolated} \
+    cmd/goproof/TestCLICompare/{NewRoot,Comment,Whitespace,Reorder,Body,RemoveGoal,ReplaceWithDuplicate,NarrowRequires,AddGoal,Signature} \
+    cmd/goproof/TestCLICompare/{RenameFile,SameName,RemoveRootContract,RemovePackage,LastContract,BadReturn,Tags,Architecture} \
+    cmd/goproof/TestCLICompare/{ReorderDuplicates,RemoveDuplicate,MovePackage,ExcludeFile,TagsExcludeFile,TagsNoTargets} \
+    cmd/goproof/TestCLICompare/{RemoveBesideProven,AddSkipped,TruncatedBase,MissingBase,UnknownSchema} \
     cmd/goproof/TestFailureCLI/{broken_package,missing_Z3,broken_package_with_violation_from_Z3} \
     cmd/goproof/TestFailureSolverOutcomes/{proof,unknown_preconditions,timeout,violation_then_timeout,malformed_reply,violation_then_malformed_reply,false_witness,violation_then_false_witness} \
     cmd/goproof/TestCLIOverlay/{original,body,space,contract,disk,restored}/{386,amd64} \

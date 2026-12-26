@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "goproof": "dev",
+  "build": {
+    "go": "go1.27.5",
+    "goos": "linux",
+    "goarch": "386",
+    "intBits": 32,
+    "cgo": false,
+    "goFlags": "",
+    "tags": [
+      "z",
+      "a"
+    ],
+    "patterns": [
+      "./..."
+    ]
+  },
+  "solver": {
+    "name": "z3",
+    "version": "5.4.1",
+    "parameters": [
+      "-in",
+      "-smt2"
+    ],
+    "budget": "1s"
+  },
+  "status": "Proven",
+  "incomplete": false,
+  "diagnostics": [],
+  "counts": {
+    "functions": 2,
+    "annotated": 1,
+    "skipped": 1,
+    "goals": 2,
+    "open": 0,
+    "byStatus": {
+      "Error": 0,
+      "Invalid": 0,
+      "Proven": 2,
+      "Unknown": 0,
+      "Violated": 0
+    }
+  },
+  "packages": [
+    {
+      "path": "example.org/sample",
+      "files": [
+        "p.go"
+      ],
+      "diagnostics": [],
+      "functions": [
+        {
+          "name": "F",
+          "receiver": "*T",
+          "pos": {
+            "file": "p.go",
+            "line": 3,
+            "byte": 1
+          },
+          "signature": null,
+          "status": "Skipped",
+          "diagnostics": [],
+          "requires": [],
+          "goals": []
+        },
+        {
+          "name": "F",
+          "pos": {
+            "file": "p.go",
+            "line": 6,
+            "byte": 1
+          },
+          "signature": {
+            "inputs": [
+              {
+                "name": "x",
+                "type": "int"
+              }
+            ],
+            "result": {
+              "name": "r",
+              "type": "int"
+            }
+          },
+          "status": "Proven",
+          "diagnostics": [],
+          "requires": [],
+          "goals": [
+            {
+              "expr": "r == x",
+              "pos": {
+                "file": "p.go",
+                "line": 4,
+                "byte": 1
+              },
+              "status": "Proven",
+              "diagnostics": [],
+              "witnesses": []
+            },
+            {
+              "expr": "r == x",
+              "pos": {
+                "file": "p.go",
+                "line": 5,
+                "byte": 1
+              },
+              "status": "Proven",
+              "diagnostics": [],
+              "witnesses": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

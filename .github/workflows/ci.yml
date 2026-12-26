@@ -60,4 +60,4 @@ jobs:
           venv=$(mktemp -d)
           python3 -m venv "$venv"
           "$venv/bin/python" -m pip install --only-binary=:all: z3-solver==5.4.1.0
-          PATH="$venv/bin:$PATH" python3 scripts/check_guide.py
+          PATH="$venv/bin:$PATH" python3 -B scripts/test_check_guide.py -v
