@@ -24,19 +24,23 @@ go test -count=1 -tags=gcl_e2e -json -run '^Test(Analyzer|CustomGCL)' ./cmd/gopr
 
 # Даже пропуск подтеста или удаление строки таблицы не должны дать зелёный CI.
 printf '%s\n' \
-    TestAnalyzerAllocate/{386,amd64}/{original,alwaysUsed,restoredAfterUsed,alwaysSum,restoredAfterSum,sumGuard,restoredAfterGuard,exactFit,refusal,maxInt,restored} \
-    TestAnalyzerAllocate/amd64/maxInt32 \
-    TestAnalyzerDiagnostics/{contradiction,typo,unsupported,noContracts,skipped} \
-    TestAnalyzerSolverOutcomes/{proof,unknown_preconditions,timeout,violation_then_timeout,malformed_reply,violation_then_malformed_reply,false_witness,violation_then_false_witness} \
-    TestCustomGCL/{original,alwaysSum,restored,refusal,disabled,together,included,excluded,386,amd64,invalid,unsupported,timeout,missingZ3,plain} \
+    cmd/goproof/TestAnalyzerAllocate/{386,amd64}/{original,alwaysUsed,restoredAfterUsed,alwaysSum,restoredAfterSum,sumGuard,restoredAfterGuard,exactFit,refusal,maxInt,restored} \
+    cmd/goproof/TestAnalyzerAllocate/amd64/maxInt32 \
+    cmd/goproof/TestAnalyzerDiagnostics/{contradiction,typo,unsupported,noContracts,skipped} \
+    cmd/goproof/TestAnalyzerSolverOutcomes/{proof,unknown_preconditions,timeout,violation_then_timeout,malformed_reply,violation_then_malformed_reply,false_witness,violation_then_false_witness} \
+    cmd/goproof/TestCustomGCL/{original,alwaysSum,restored,refusal,disabled,together,included,excluded,386,amd64,invalid,unsupported,timeout,missingZ3,plain} \
     > "$tmp/required"
-jq -res --rawfile required "$tmp/required" '
-    [.[] | select(.Action == "skip") | .Test] as $skipped |
-    (($required | split("\n") | map(select(length > 0))) -
-        [.[] | select(.Action == "pass") | .Test]) as $missing |
-    if $skipped == [] and $missing == [] then "Analyzer and plugin checks passed"
-    else error("Skipped: \($skipped) Missing: \($missing)") end
-' "$tmp/tests"
+source scripts/ci-tests.sh
+required_sources TestAnalyzerSources TestCustomGCLSources >> "$tmp/required"
+check_tests "$tmp/required" "$tmp/tests"
+echo 'Analyzer and plugin checks passed'
+
+printf '%s\n' cmd/goproof/Test{Analyzer,CustomGCL}Sources/cgo > "$tmp/required-cgo"
+CGO_ENABLED=1 CC="${CC:-cc}" go test -count=1 -tags=gcl_e2e -json \
+    -run '^Test(Analyzer|CustomGCL)Sources$/^cgo$' ./cmd/goproof |
+    tee "$tmp/tests-cgo" | jq -rj '.Output // empty'
+check_tests "$tmp/required-cgo" "$tmp/tests-cgo"
+echo 'CGO checks passed'
 
 bash scripts/plugin-cache.sh | tee "$tmp/cache"
 grep -E '^[0-9]+ .* OK$' "$tmp/cache" | diff -u - <(printf '%s\n' \

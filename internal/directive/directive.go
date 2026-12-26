@@ -2,6 +2,7 @@
 package directive
 
 import (
+	"bytes"
 	"go/ast"
 	"go/token"
 	"strings"
@@ -59,6 +60,18 @@ func Scan(fset *token.FileSet, file *ast.File, src []byte) (map[*ast.FuncDecl][]
 			}
 			fn := docs[group]
 			p := fset.PositionFor(c.Pos(), false)
+			pos := c.Pos()
+			// Go удаляет CR из Comment.Text, в том числе между токенами и внутри них.
+			if strings.HasPrefix(c.Text, "//") {
+				line, _, lf := bytes.Cut(src[p.Offset:], []byte("\n"))
+				if lf {
+					line = bytes.TrimSuffix(line, []byte("\r"))
+				}
+				if i := bytes.IndexByte(line, '\r'); i >= 0 {
+					pos += token.Pos(i)
+					msg = "возврат каретки внутри директивы"
+				}
+			}
 			before := string(src[p.Offset-p.Column+1 : p.Offset])
 			switch {
 			case len(remaining) > 0 && remaining[0].Pos() <= c.Pos():
@@ -73,7 +86,7 @@ func Scan(fset *token.FileSet, file *ast.File, src []byte) (map[*ast.FuncDecl][]
 				msg = "директива должна находиться в документации непосредственно перед func"
 			}
 			if msg != "" {
-				invalid = append(invalid, Invalid{fn, c.Pos(), msg})
+				invalid = append(invalid, Invalid{fn, pos, msg})
 			} else {
 				contracts[fn] = append(contracts[fn], d)
 			}

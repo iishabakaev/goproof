@@ -19,13 +19,18 @@ import (
 //
 //	z3 -version && go test -count=1 -v -run '^TestAnalyzer' ./cmd/goproof
 func TestAnalyzerAllocate(t *testing.T) {
+	testAllocate(t, buildVettool(t))
+}
+
+func buildVettool(t *testing.T) string {
+	t.Helper()
 	vettool := filepath.Join(t.TempDir(), "vettool.exe")
 	cmd := exec.Command("go", "build", "-o", vettool, "./testdata/vettool")
 	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build singlechecker: %v\n%s", err, out)
 	}
-	testAllocate(t, vettool)
+	return vettool
 }
 
 // Keep the expressions and physical line numbers intact. Each block comment

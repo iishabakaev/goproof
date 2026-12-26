@@ -56,14 +56,21 @@ func diagnose(pass *analysis.Pass, summary report.Summary) {
 	pos := func(p token.Position) token.Pos {
 		return files[p.Filename].AST.FileStart + token.Pos(p.Offset)
 	}
+	reportAt := func(at token.Pos, format string, args ...any) {
+		message := fmt.Sprintf(format, args...)
+		if physical := pass.Fset.PositionFor(at, false); physical != pass.Fset.Position(at) {
+			message += " (" + physical.String() + ")"
+		}
+		pass.Reportf(at, "%s", message)
+	}
 	for _, d := range summary.FileInvalid {
-		pass.Reportf(pos(d.Position), "Invalid: %s", d.Message)
+		reportAt(pos(d.Position), "Invalid: %s", d.Message)
 	}
 	for _, f := range summary.Functions {
 		src := f.Function
 		name := pass.Pkg.Name() + "." + src.Decl.Name.Name
 		for _, d := range src.Diagnostics {
-			pass.Reportf(pos(d.Position), "%s %s: %s", f.Status, name, d.Message)
+			reportAt(pos(d.Position), "%s %s: %s", f.Status, name, d.Message)
 		}
 		if src.Status != targets.Ready {
 			continue
@@ -74,12 +81,12 @@ func diagnose(pass *analysis.Pass, summary report.Summary) {
 			if len(src.Requires) > 0 {
 				at = src.Requires[0].Directive.Pos
 			}
-			pass.Reportf(at, "Invalid %s: %v", name, f.StopReason)
+			reportAt(at, "Invalid %s: %v", name, f.StopReason)
 			continue
 		}
 		// Errors include replay failures even on otherwise settled goals.
 		for _, err := range f.Errors {
-			pass.Reportf(src.Decl.Pos(), "Error %s: %v", name, err)
+			reportAt(src.Decl.Pos(), "Error %s: %v", name, err)
 		}
 		for _, g := range f.Goals {
 			switch g.Status {
@@ -92,12 +99,12 @@ func diagnose(pass *analysis.Pass, summary report.Summary) {
 					Message: violation(name, src.Signature.Results().At(0).Name(), file, w),
 				})
 			case verify.Unknown:
-				pass.Reportf(g.Directive.Pos, "%s %s ensures %s: %v", unknown(g.Reason), name, g.Directive.Expr, g.Reason)
+				reportAt(g.Directive.Pos, "%s %s ensures %s: %v", unknown(g.Reason), name, g.Directive.Expr, g.Reason)
 			}
 		}
 		// A deadline can interrupt a later path after the last goal was refuted.
 		if len(f.Open) == 0 && errors.Is(f.StopReason, context.DeadlineExceeded) {
-			pass.Reportf(src.Decl.Pos(), "Unknown(timeout) %s: %v", name, f.StopReason)
+			reportAt(src.Decl.Pos(), "Unknown(timeout) %s: %v", name, f.StopReason)
 		}
 	}
 }
