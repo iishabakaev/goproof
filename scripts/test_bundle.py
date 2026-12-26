@@ -127,9 +127,12 @@ class BundleTest(unittest.TestCase):
         self.invoke("run", "./...", binary=self.plugin)
         self.break_example()
         result = self.invoke("run", "./...", binary=self.plugin, code=1)
+        # golangci-lint v2.16 removes the working directory from message
+        # text but leaves its trailing backslash on Windows.
+        source = r"\allocate.go" if os.name == "nt" else "allocate.go"
         for line in (8, 9, 11):
             self.assertIn(f"allocate.go:{line}:1: Violated allocate.Allocate", result.stdout)
-        self.assertIn("return allocate.go:14:3 (goproof)", result.stdout)
+            self.assertIn(f"ensures {source}:{line}:1 return {source}:14:3 (goproof)", result.stdout)
 
     def test_no_temp_directory(self):
         # Information commands must work even when extraction is impossible.
