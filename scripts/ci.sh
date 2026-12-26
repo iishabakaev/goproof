@@ -33,28 +33,28 @@ gofmt -l . | tee "$tmp/unformatted"
 test ! -s "$tmp/unformatted"
 CGO_ENABLED=0 go build ./...
 
-# go test возвращает 0 и при Skip, и при отсутствии теста.
+source scripts/ci-tests.sh
+printf '%s\n' \
+    examples/allocate/TestAllocate \
+    internal/concrete/{TestGoWidths,TestFourBit} \
+    internal/formula/TestFourBit \
+    cmd/goproof/{TestCLIAllocate,TestCLISemanticsZ3,TestCLISelection,TestFailureCLI,TestFailureSolverOutcomes} \
+    cmd/goproof/TestCLISelection/{valid,requiresOnly,empty,typo,detached,name,type,shadow,call,panic,loop,uint} \
+    cmd/goproof/TestCLISelection/{format/{before,after},tags/{both,first}} \
+    cmd/goproof/TestCLISemanticsZ3/{386,amd64}/{flip,identity,exactContract,wrappedBody,unreachable,reachable,contradictoryRequires,contradictoryEnsures} \
+    cmd/goproof/TestCLIAllocate/{386,amd64}/{original,alwaysUsed,restoredAfterUsed,alwaysSum,restoredAfterSum,sumGuard,restoredAfterGuard,exactFit,refusal,maxInt,restored} \
+    cmd/goproof/TestCLIAllocate/amd64/maxInt32 \
+    cmd/goproof/TestFailureCLI/{broken_package,missing_Z3,broken_package_with_violation_from_Z3} \
+    cmd/goproof/TestFailureSolverOutcomes/{proof,unknown_preconditions,timeout,violation_then_timeout,malformed_reply,violation_then_malformed_reply,false_witness,violation_then_false_witness} \
+    cmd/goproof/TestCLIOverlay/{original,body,space,contract,disk,restored}/{386,amd64} \
+    > "$tmp/required"
+required_sources TestAnalyzerSources >> "$tmp/required"
+
 test_all() {
     echo "go test ./... (CGO_ENABLED=$(go env CGO_ENABLED))"
     go test -count=1 -json ./... | tee "$tmp/tests" | jq -rj '.Output // empty'
-    jq -res --arg prefix "$(go list -m)/" '
-        def name: (.Package | ltrimstr($prefix)) + "/" + .Test;
-        [
-            "examples/allocate/TestAllocate",
-            "internal/concrete/TestGoWidths",
-            "internal/concrete/TestFourBit",
-            "internal/formula/TestFourBit",
-            "cmd/goproof/TestCLIAllocate",
-            "cmd/goproof/TestCLISemanticsZ3",
-            "cmd/goproof/TestCLISelection",
-            "cmd/goproof/TestFailureCLI",
-            "cmd/goproof/TestFailureSolverOutcomes"
-        ] as $required |
-        [.[] | select(.Test and .Action == "skip") | name] as $skipped |
-        ($required - [.[] | select(.Test and .Action == "pass") | name]) as $missing |
-        if $skipped == [] and $missing == [] then "CLI checks passed"
-        else error("Skipped: \($skipped) Missing: \($missing)") end
-    ' "$tmp/tests"
+    check_tests "$tmp/required" "$tmp/tests"
+    echo 'CLI checks passed'
 }
 test_all
 CGO_ENABLED=0 test_all
