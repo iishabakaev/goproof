@@ -17,7 +17,7 @@ func TestHelp(t *testing.T) {
 		if code != 0 || errOut.Len() != 0 {
 			t.Fatalf("%s: exit %d, stdout %q, stderr %q", arg, code, out.String(), errOut.String())
 		}
-		for _, want := range []string{"package-pattern", "goproof ./...", "-timeout", "per function", "-tags", "GOARCH"} {
+		for _, want := range []string{"package-pattern", "goproof ./...", "-timeout", "per function", "-tags", "-json", "GOARCH"} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%s: missing %q in %q", arg, want, out.String())
 			}

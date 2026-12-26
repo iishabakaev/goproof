@@ -25,6 +25,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	timeout := flags.Duration("timeout", 30*time.Second, "time budget per function (e.g. 5s, 2m); zero expires immediately")
 	tags := flags.String("tags", "", "comma-separated Go build tags")
+	jsonOutput := flags.Bool("json", false, "write one JSON v1 analysis report to stdout")
 	flags.Usage = func() {}
 	if err := flags.Parse(args); err == flag.ErrHelp {
 		fmt.Fprintln(stdout, "Usage: goproof [flags] [package-pattern ...]")
@@ -58,7 +59,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	info := report.Run{
 		GoProofVersion: version(), Solver: "z3", Parameters: []string{"-in", "-smt2"}, Budget: *timeout,
 	}
-	if _, err := io.WriteString(stdout, report.Text(summary, info)); err != nil {
+	var err error
+	if *jsonOutput {
+		err = report.WriteJSON(stdout, summary, info)
+	} else {
+		_, err = io.WriteString(stdout, report.Text(summary, info))
+	}
+	if err != nil {
 		fmt.Fprintln(stderr, "goproof:", err)
 		return 3
 	}
