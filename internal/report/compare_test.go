@@ -245,3 +245,38 @@ func TestCompareEmptyScope(t *testing.T) {
 	d.Counts.ByStatus[Proven] = 0
 	expectComparison(t, base, compareData(t, d), 3, "no goals")
 }
+
+func TestCompareDirectiveWhitespace(t *testing.T) {
+	d := compareFixture(t)
+	f := &d.Packages[0].Functions[1]
+	f.Pos.Line = 7
+	f.Requires = []JSONCondition{{"x >= 0", JSONPosition{"p.go", 6, 1}}}
+	base := compareData(t, d)
+	for kind, expr := range map[string]*string{"requires": &f.Requires[0].Expr, "ensures": &f.Goals[0].Expr} {
+		t.Run(kind, func(t *testing.T) {
+			original := *expr
+			*expr = strings.ReplaceAll(original, " ", "\t")
+			expectComparison(t, base, compareData(t, d), 0, "scope unchanged")
+			*expr = strings.ReplaceAll(original, " ", "\r")
+			bad := compareData(t, d)
+			*expr = original
+			expectComparison(t, base, bad, 3, "HEAD:", kind)
+			expectComparison(t, bad, base, 3, "BASE:", kind)
+		})
+	}
+}
+
+func TestCompareEmptyTag(t *testing.T) {
+	d := compareFixture(t)
+	d.Build.Tags = []string{"demo", ""}
+	base := compareData(t, d)
+	expectComparison(t, base, base, 0, "scope unchanged")
+	d.Build.Tags = []string{"", "demo", ""}
+	expectComparison(t, base, compareData(t, d), 0)
+	d.Build.Tags = []string{"demo"}
+	expectComparison(t, base, compareData(t, d), 2, "build.tags")
+	for _, replacement := range []string{"", `"tags":null,`, `"tags":[null],`, `"tags":[1],`, `"tags":"demo",`} {
+		bad := strings.Replace(string(base), `"tags":["demo",""],`, replacement, 1)
+		expectComparison(t, base, []byte(bad), 3, "HEAD:")
+	}
+}

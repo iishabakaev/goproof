@@ -32,7 +32,7 @@ func blank(s string) bool { return strings.TrimSpace(s) == "" }
 func metadata(d Document) error {
 	b, s := d.Build, d.Solver
 	if blank(d.GoProof) || blank(*b.Go) || blank(*b.GOOS) || blank(*b.GOARCH) ||
-		len(b.Patterns) == 0 || slices.ContainsFunc(b.Patterns, blank) || slices.ContainsFunc(b.Tags, blank) {
+		len(b.Patterns) == 0 || slices.ContainsFunc(b.Patterns, blank) {
 		return fmt.Errorf("missing goproof or build metadata")
 	}
 	sizes := types.SizesFor("gc", *b.GOARCH)
@@ -190,6 +190,10 @@ func signature(s *JSONSignature) (*types.Signature, error) {
 }
 
 func tokens(text string, kind contract.Directive, sig *types.Signature) (string, error) {
+	// Go's scanner skips CR, but a directive cannot contain it.
+	if strings.ContainsRune(text, '\r') {
+		return "", fmt.Errorf("unexpected carriage return")
+	}
 	fs := token.NewFileSet()
 	file := fs.AddFile("", -1, len(text))
 	expr, err := contract.Parse(text, file.Pos(0), fs)
