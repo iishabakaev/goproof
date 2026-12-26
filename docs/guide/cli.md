@@ -2,6 +2,7 @@
 
 ```text
 goproof [flags] [package-pattern ...]
+goproof -compare BASE.json HEAD.json
 ```
 
 Run the blocks below in order from the root of a fresh repository copy
@@ -154,3 +155,103 @@ diagnostic and `incomplete=true` (exit 3).
 # check missing-z3 exit=3 expect=missing-z3
 CGO_ENABLED=0 PATH="$(go env GOROOT)/bin" ./goproof ./examples/allocate
 ```
+
+## Compare proof scope
+
+`-json` writes one UTF-8 JSON document (schema 1) to stdout, including
+on analysis failure. The [analysis exit codes](#exit-codes) still apply.
+Help and argument errors are outside the format. A write failure exits 3.
+Check `status`, `incomplete` and `counts` for annotated and skipped functions,
+goals by status and open goals. Inspect each package's files and functions
+for signatures, requirements, goals, diagnostics and witnesses. Integer
+witness values are decimal strings to preserve all bits. Protect reports
+because diagnostics and `GOFLAGS` can expose local paths.
+
+### Create a baseline
+
+Start in the disposable repository copy above at a reviewed commit.
+This example copies just Allocate into a small module. In CI, use a
+trusted job with a clean checkout of the accepted SHA. Pin the host
+binary, Go and Z3. Keep the same relative package patterns and build
+settings on both sides. Stop on any failed setup or proof command.
+
+```sh
+# check baseline exit=0 expect=base-json
+mkdir accepted baseline
+echo 'module example.org/quota' > accepted/go.mod
+cp examples/allocate/allocate.go accepted/
+for arch in 386 amd64; do
+  (cd accepted && GOOS=linux GOARCH="$arch" CGO_ENABLED=0 ../goproof -json .) > "baseline/$arch.json" || exit 1
+done
+```
+
+Review all three requirements and four proven goals in each report.
+Store each baseline as a protected artifact tied to the accepted SHA,
+tool versions and target. Mount these artifacts read-only in the PR job.
+If one is missing, stop and regenerate it from the accepted revision.
+
+### Check the candidate
+
+Simulate a PR that deletes the exact allocation rule on line 10.
+In CI, use the actual candidate checkout and a trusted command in an
+isolated job. Give it a separate output directory and no credentials
+to replace baselines. Never accept a report supplied by the PR.
+
+```sh
+# check candidate exit=0 expect=head-json
+mkdir candidate reports
+cp accepted/go.mod candidate/
+sed '10d' accepted/allocate.go > candidate/allocate.go
+for arch in 386 amd64; do
+  (cd candidate && GOOS=linux GOARCH="$arch" CGO_ENABLED=0 ../goproof -json .) > "reports/$arch.json" || exit 1
+done
+```
+
+Both proofs exit 0. Only three promises remain. Run each comparison
+separately and expect exit 1 twice.
+
+```sh
+# check compare386 exit=1 expect=lost-goal
+./goproof -compare baseline/386.json reports/386.json
+```
+
+```sh
+# check compareamd64 exit=1 expect=lost-goal
+./goproof -compare baseline/amd64.json reports/amd64.json
+```
+
+```text
+example.org/quota.Allocate ensures - allocate.go:10:1 amount > limit-used || result == used+amount (1 -> 0)
+```
+
+The minus sign marks a removal. The count fell from one occurrence to
+zero. A function that always returns `used` now meets the remaining
+promises. Restore the rule unless the change is intentional. After
+explicit review and acceptance, rerun the trusted baseline job on the
+new accepted SHA and keep the previous artifacts for audit.
+
+### Interpret comparison results
+
+`goproof -compare BASE.json HEAD.json` takes no other flags. It only
+reads reports and needs neither source files nor Z3. Apply the first
+matching row. Require 0 for each target in CI.
+
+| Exit | Meaning |
+| --- | --- |
+| 3 | Invalid invocation, I/O error or unusable input. Check stderr for the side and reason. Both reports must be valid schema 1, complete and Proven with at least one goal. |
+| 2 | Configuration differs. Inspect GoProof, build and solver fields on stdout. Tags and patterns compare as sets. Recheck both revisions with the same tools, settings and budget. |
+| 1 | Scope changed. Review additions and removals on stdout, including repeated conditions. |
+| 0 | `scope unchanged` on stdout. |
+
+Scope includes packages, selected filenames and annotated functions
+by package path and name, with their file, signature and separate
+`requires` and `ensures` lists. Comparison ignores directive order,
+spacing between tokens, line shifts and checkout roots. It counts
+duplicates and keeps parentheses and operand order. Even equivalent
+rewrites can differ. Adding a skipped function to an existing file or
+changing only a body can leave scope unchanged.
+
+Comparison is syntactic. It cannot judge logical strength, establish
+equivalence of implementations or authenticate JSON. A forged report
+can omit goals and adjust counts consistently. See
+[Review the scope of a proof](contracts.md#review-the-scope-of-a-proof).

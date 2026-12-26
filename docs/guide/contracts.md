@@ -136,6 +136,8 @@ revisions for each build. Removing a goal can leave exit code 0. Tightening
 a precondition can hide a defect, as the 64-bit example shows. Even an
 implementation that always returns `used` meets both range bounds. Lines
 10 and 11 specify acceptance and rejection using `!condition || consequence`.
+Follow [Compare proof scope](cli.md#compare-proof-scope) to see how
+two successful analyses can reveal a missing promise.
 
 A proof covers the stated property, including the effects of overflow.
 It gives no general guarantee against overflow, no check that callers

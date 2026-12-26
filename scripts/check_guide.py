@@ -5,6 +5,7 @@ Have Go 1.27.5, Z3 5.4.1, Python 3 with venv and pip, Git and POSIX tools
 on PATH. The quickstart and plugin build need network access.
 """
 
+import json
 import re
 import shutil
 import subprocess
@@ -41,6 +42,10 @@ PAGES = {
         "mixed": "mixed-pass",
         "no-targets": "no-targets",
         "missing-z3": "missing-z3",
+        "baseline": "base-json",
+        "candidate": "head-json",
+        "compare386": "lost-goal",
+        "compareamd64": "lost-goal",
     },
     "docs/guide/golangci-lint.md": {
         "build-plugin": "lint-version",
@@ -56,6 +61,7 @@ PAGES = {
     },
 }
 EXITS = {
+    "lost-goal": 1,
     "violation": 1,
     "violation-pinned": 1,
     "test-failure": 1,
@@ -200,6 +206,34 @@ def check_witness(output, line, i, goal, kind):
         raise ValueError(f"missing witness at {ret} for {line}")
 
 
+def check_snapshots(root, kind):
+    directory = "baseline" if kind == "base-json" else "reports"
+    goals = GOALS if kind == "base-json" else GOALS[:2] + GOALS[3:]
+    for arch, bits in (("386", 32), ("amd64", 64)):
+        path = root / directory / f"{arch}.json"
+        doc = json.loads(path.read_text())
+        try:
+            build = doc["build"]
+            package, = doc["packages"]
+            function, = package["functions"]
+            actual = (
+                doc["schema"], doc["status"], doc["incomplete"], doc["counts"]["goals"],
+                build["goos"], build["goarch"], build["intBits"], build["cgo"],
+                package["path"], package["files"], function["name"],
+                tuple(r["expr"] for r in function["requires"]),
+                tuple((g["expr"], g["status"]) for g in function["goals"]),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"{path}: invalid report") from exc
+        expected = (
+            1, "Proven", False, len(goals), "linux", arch, bits, False,
+            "example.org/quota", ["allocate.go"], "Allocate", REQUIRES,
+            tuple((expr, "Proven") for expr in goals),
+        )
+        if actual != expected:
+            raise ValueError(f"{path}: expected {expected}, actual {actual}")
+
+
 def check_output(root, name, kind, output):
     if name == "restore":
         if (root / "demo/allocate.go").read_bytes() != (
@@ -210,10 +244,18 @@ def check_output(root, name, kind, output):
             raise ValueError("missing successful demo test")
     elif kind == "ok":
         return
+    elif kind in ("base-json", "head-json"):
+        check_snapshots(root, kind)
+    elif kind == "lost-goal":
+        expected = f"example.org/quota.Allocate ensures - allocate.go:10:1 {GOALS[2]} (1 -> 0)\n"
+        if output != expected:
+            raise ValueError(f"expected {expected!r}")
     elif kind == "help":
         require(
             output,
             "Usage: goproof [flags] [package-pattern ...]",
+            "goproof -compare BASE.json HEAD.json",
+            "-json",
             "-timeout duration",
             "-tags string",
         )

@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 import check_guide as guide
 
 QUICK = "docs/guide/quickstart.md"
+CLI = "docs/guide/cli.md"
 SCRIPT = Path(guide.__file__).resolve()
 
 
@@ -72,11 +73,32 @@ exit 99
         )
         self.run_checker(
             0,
-            "examples run: 32",
+            "examples run: 36",
+            "baseline expected=0/base-json actual=0/base-json",
+            "candidate expected=0/head-json actual=0/head-json",
+            "compare386 expected=1/lost-goal actual=1/lost-goal",
+            "compareamd64 expected=1/lost-goal actual=1/lost-goal",
             "original expected=0/proven4 actual=0/proven4",
             "broken expected=1/violation actual=1/violation",
             "fixed expected=0/proven4 actual=0/proven4",
             "lint-broken expected=1/lint-violations actual=1/lint-violations",
+        )
+
+    def test_missing_comparison(self):
+        page = self.root / CLI
+        page.write_text(page.read_text().replace("# check compare386", "# compare386"))
+        self.run_checker(1, CLI, "compare386", "examples run: 0")
+
+    def test_wrong_change(self):
+        guide.copy_module(Path.cwd(), self.root)
+        page = self.root / CLI
+        page.write_text(page.read_text().replace(
+            "./goproof -compare baseline/386.json reports/386.json",
+            "echo 'example.org/quota.Allocate ensures - allocate.go:8:1 result <= limit (1 -> 0)'\nexit 1",
+        ))
+        self.run_checker(
+            1, CLI + " compare386 expected=1/lost-goal actual=1/expected",
+            "allocate.go:10:1 amount > limit-used", "allocate.go:8:1 result <= limit",
         )
 
     def test_unknown_flag(self):
