@@ -74,6 +74,15 @@ func check(t *testing.T, a *analysis.Analyzer, src string, want ...string) {
 
 const identity = "//proof:ensures r == x\nfunc F(x bool) (r bool) { return x }\n"
 
+func TestPhysicalLocations(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	const src = "package p\n//line virtual.go:100\n"
+	check(t, New(time.Second, nil), src+strings.Replace(identity, "ensures", "enures", 1),
+		"p.go:3:1: Invalid p.F: неизвестное ключевое слово, ожидается requires или ensures (p.go:3:1)")
+	check(t, New(time.Second, nil), src+strings.Replace(identity, "return x", "return id(x)", 1)+"func id(x bool) bool { return x }",
+		"p.go:4:34: Unknown p.F: вызовы и преобразования не поддерживаются (p.go:4:34)")
+}
+
 func TestWithoutZ3(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for _, tc := range []struct {
@@ -140,6 +149,9 @@ func TestDiagnostics(t *testing.T) {
 			[]string{"p.go:3:1: Error p.F: claimed result"}},
 		{"one report for two witnesses", "//proof:ensures false\n" + body,
 			[]solver.Result{sat, closed, model(true, true), model(false, false)}, []string{violation}},
+		{"virtual address", "//line virtual.go:100\n//proof:ensures false\n" + body,
+			[]solver.Result{sat, closed, model(true, true), model(false, false)},
+			[]string{"p.go:3:1: Violated p.F false x=true (x)=true r=true ensures p.go:3:1 return p.go:5:9"}},
 		{"two goals at one return", "//proof:ensures !x\n//proof:ensures !r\n" + body,
 			[]solver.Result{sat, closed, model(true, true), closed, model(true, true), closed},
 			[]string{"p.go:2:1: Violated p.F !x x=true (x)=true r=true ensures p.go:2:1 return p.go:5:9",
