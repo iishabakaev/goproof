@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/iishabakaev/goproof/internal/formula"
@@ -35,6 +36,7 @@ type Query struct {
 
 // Solve must observe the supplied context and use solver.Query's response
 // format. The same solver and settings are used throughout a check.
+// Test doubles may consistently omit version and parameters.
 type Solve func(context.Context, Query) (solver.Result, error)
 
 type Status string
@@ -94,8 +96,7 @@ func check(ctx context.Context, f targets.Function, solve Solve, visit func(Pair
 	}
 
 	base := e.Header + "(assert " + e.P + ")\n"
-	a, err := solve.query(ctx, Query{Kind: Preconditions, Formula: base})
-	result.Version, result.Parameters = a.Version, a.Parameters
+	a, err := result.query(ctx, solve, Query{Kind: Preconditions, Formula: base})
 	if err != nil {
 		return result.stop(err)
 	}
@@ -114,7 +115,7 @@ func check(ctx context.Context, f targets.Function, solve Solve, visit func(Pair
 	}
 	// A model of P and not (G_1 or ... or G_n) is a missing execution.
 	coverage := base + "(assert (not " + covered + "))\n"
-	a, err = solve.query(ctx, Query{Kind: Coverage, Formula: coverage})
+	a, err = result.query(ctx, solve, Query{Kind: Coverage, Formula: coverage})
 	if err != nil {
 		return result.stop(err)
 	}
@@ -135,7 +136,7 @@ func check(ctx context.Context, f targets.Function, solve Solve, visit func(Pair
 		for i, x := range exits {
 			// Bind out to this return only. No other goal is assumed.
 			script := base + x.bind + "(assert " + x.guard + ")\n(assert (not " + q + "))\n"
-			a, err := solve.query(ctx, Query{Kind: Violation, Goal: goal.Key, PathIndex: i, Formula: script, Variables: vars})
+			a, err := result.query(ctx, solve, Query{Kind: Violation, Goal: goal.Key, PathIndex: i, Formula: script, Variables: vars})
 			if err != nil {
 				return result.stop(err)
 			}
@@ -162,7 +163,7 @@ func check(ctx context.Context, f targets.Function, solve Solve, visit func(Pair
 	return result
 }
 
-func (solve Solve) query(ctx context.Context, q Query) (solver.Result, error) {
+func (r *Result) query(ctx context.Context, solve Solve, q Query) (solver.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return solver.Result{}, err
 	}
@@ -173,6 +174,9 @@ func (solve Solve) query(ctx context.Context, q Query) (solver.Result, error) {
 	} else {
 		a, err = solve(ctx, q)
 	}
+	if q.Kind == Preconditions {
+		r.Version, r.Parameters = a.Version, slices.Clone(a.Parameters)
+	}
 	if cause := ctx.Err(); cause != nil {
 		return a, cause
 	}
@@ -181,6 +185,10 @@ func (solve Solve) query(ctx context.Context, q Query) (solver.Result, error) {
 	}
 	switch a.Status {
 	case solver.Sat, solver.Unsat, solver.Unknown:
+		if a.Version != r.Version || !slices.Equal(a.Parameters, r.Parameters) {
+			return a, fmt.Errorf("%s: expected version %q parameters %q, got version %q parameters %q",
+				q.Kind, r.Version, r.Parameters, a.Version, a.Parameters)
+		}
 		return a, nil
 	default:
 		return a, fmt.Errorf("%s: unexpected solver status %q", q.Kind, a.Status)

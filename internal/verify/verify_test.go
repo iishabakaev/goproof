@@ -213,3 +213,37 @@ func TestSolverFailure(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestSolverMetadata(t *testing.T) {
+	f := load(t, "amd64", `package p
+//proof:ensures !r
+//proof:ensures r == x
+//proof:ensures true
+func F(x bool) (r bool) { return x }`)
+	params := []string{"-in", "-smt2"}
+	calls := 0
+	r := Check(t.Context(), f, time.Second, func(_ context.Context, q proof.Query) (solver.Result, error) {
+		calls++
+		a := solver.Result{Status: solver.Unsat}
+		switch {
+		case q.Kind == proof.Preconditions:
+			a.Status = solver.Sat
+		case q.Goal == f.Goals[0].Key:
+			a = model(true)
+		case q.Goal == f.Goals[1].Key:
+			params[1] = "-changed"
+		}
+		a.Version, a.Parameters = "custom", params
+		return a, nil
+	})
+	outcomes(t, r, Violated, Error, Error)
+	if calls != 4 || len(r.Errors) != 1 || !slices.Equal(r.Parameters, []string{"-in", "-smt2"}) ||
+		len(r.Goals[0].Witnesses) != 1 || r.Goals[0].Witnesses[0].Result != concrete.Boolean(true) {
+		t.Fatal(calls, r)
+	}
+	for _, part := range []string{"violation", "-smt2", "-changed"} {
+		if !strings.Contains(r.Errors[0].Error(), part) {
+			t.Fatal(r.Errors)
+		}
+	}
+}

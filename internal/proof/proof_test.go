@@ -260,8 +260,9 @@ func TestStop(t *testing.T) {
 				if got != ctx {
 					t.Fatal("lost caller context")
 				}
+				a := solver.Result{Status: solver.Unsat, Version: "test", Parameters: []string{"-in"}}
 				if q.Kind == Preconditions {
-					return solver.Result{Status: solver.Sat, Version: "test", Parameters: []string{"-in"}}, nil
+					a.Status = solver.Sat
 				}
 				if q.Kind == Violation && q.Goal == f.Goals[2].Key {
 					if len(pairs) != 6 || q.PathIndex != 0 {
@@ -273,11 +274,12 @@ func TestStop(t *testing.T) {
 					cancel() // a late unsat must not close another pair
 				}
 				if q.Kind == Violation && q.Goal == f.Goals[1].Key && q.PathIndex != 0 {
-					return solver.Result{Status: solver.Sat, Values: map[string]solver.Value{
+					a.Status = solver.Sat
+					a.Values = map[string]solver.Value{
 						"arg0": {Bool: true}, "arg1": {}, "arg2": {Bool: q.PathIndex == 1}, "out": {Bool: q.PathIndex == 2},
-					}}, nil
+					}
 				}
-				return solver.Result{Status: solver.Unsat}, nil
+				return a, nil
 			}
 			r := Check(ctx, f, solve, func(p Pair) { pairs = append(pairs, p) })
 			if r.Status != tc.want || !errors.Is(r.Reason, tc.reason) || r.Version != "test" || !slices.Equal(r.Parameters, []string{"-in"}) {
@@ -365,6 +367,53 @@ func F(x int)(r int){ return x }
 				}
 			} else if r.Status != Error || r.Reason == nil || len(pairs) != 0 {
 				t.Fatal(r, pairs)
+			}
+		})
+	}
+}
+
+func TestSolverMetadata(t *testing.T) {
+	f := load(t, "amd64", branches)
+	for _, tc := range []struct {
+		name, first, next string
+		err               error
+		want              Status
+	}{
+		{"stable", "custom", "custom", nil, Complete},
+		{"absent", "", "", nil, Complete},
+		{"changed", "5.4.1", "5.5.0", nil, Error},
+		{"lost", "custom", "", nil, Error},
+		{"appeared", "", "custom", nil, Error},
+		{"timeout", "custom", "", context.DeadlineExceeded, Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, pairs := 0, 0
+			solve := func(_ context.Context, q Query) (solver.Result, error) {
+				calls++
+				if q.Kind == Preconditions {
+					return solver.Result{Status: solver.Sat, Version: tc.first}, nil
+				}
+				if tc.err != nil {
+					return solver.Result{}, tc.err
+				}
+				return solver.Result{Status: solver.Unsat, Version: tc.next}, nil
+			}
+			r := Check(t.Context(), f, solve, func(Pair) { pairs++ })
+			wantPairs := 0
+			if tc.want == Complete {
+				wantPairs = 12
+			}
+			if r.Status != tc.want || calls != 2+wantPairs || pairs != wantPairs || r.Version != tc.first {
+				t.Fatalf("calls %d, pairs %d, result %+v", calls, pairs, r)
+			}
+			if tc.want == Error {
+				for _, part := range []string{"coverage", fmt.Sprintf("expected version %q", tc.first), fmt.Sprintf("got version %q", tc.next)} {
+					if !strings.Contains(r.Reason.Error(), part) {
+						t.Fatal(r.Reason)
+					}
+				}
+			} else if !errors.Is(r.Reason, tc.err) {
+				t.Fatal(r.Reason)
 			}
 		})
 	}
