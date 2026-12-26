@@ -1,0 +1,247 @@
+package report
+
+import (
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func compareFixture(t *testing.T) Document {
+	t.Helper()
+	data, err := os.ReadFile("testdata/proven.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d Document
+	if err := json.Unmarshal(data, &d); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func compareData(t *testing.T, d Document) []byte {
+	t.Helper()
+	data, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func expectComparison(t *testing.T, base, head []byte, code int, want ...string) {
+	t.Helper()
+	msg, got := Compare(base, head)
+	if got != code {
+		t.Fatalf("exit %d, want %d: %s", got, code, msg)
+	}
+	for _, part := range want {
+		if !strings.Contains(msg, part) {
+			t.Errorf("missing %q in %s", part, msg)
+		}
+	}
+}
+
+func TestCompareStrictInput(t *testing.T) {
+	base := compareData(t, compareFixture(t))
+	expectComparison(t, base, base, 0, "scope unchanged")
+	for _, tc := range []struct{ old, now string }{
+		{`"schema":1`, `"schema":2`},
+		{`"schema":1`, `"schema":1,"schema":1`},
+		{`"open":0`, `"open":0,"\u006fpen":0`},
+		{`"byte":1`, `"Byte":1`},
+		{`"cgo":false`, `"cgo":false,"other":0`},
+		{`"cgo":false,`, ""},
+		{`"incomplete":false`, `"incomplete":null`},
+		{`"open":0`, `"open":"0"`},
+		{`"signature":null,`, ""},
+		{`"receiver":"*T"`, `"receiver":""`},
+		{`"version":"5.4.1"`, `"version":null`},
+		{`"version":"5.4.1"`, `"version":"unknown"`},
+		{`"budget":"1s"`, `"budget":"0s"`},
+		{`"parameters":["-in","-smt2"]`, `"parameters":[]`},
+		{`"go":"go1.27.5"`, `"go":""`},
+		{`"intBits":32`, `"intBits":64`},
+		{`"tags":["z","a"]`, `"tags":null`},
+		{`"diagnostics":[]`, `"diagnostics":[{}]`},
+		{`"witnesses":[]`, `"witnesses":[{}]`},
+		{`"incomplete":false`, `"incomplete":true`},
+		{`"open":0`, `"open":1`},
+		{`"Unknown":0,`, ""},
+		{`"Proven":2`, `"Proven":1`},
+		{`"annotated":1`, `"annotated":0`},
+		{`"files":["p.go"]`, `"files":["p.go","p.go"]`},
+		{`"files":["p.go"]`, `"files":["../p.go"]`},
+		{`"line":4`, `"line":5`},
+		{`"line":4`, `"line":7`},
+		{`"byte":1`, `"byte":0`},
+		{`"file":"p.go"`, `"file":"q.go"`},
+		{`"name":"x"`, `"name":"r"`},
+		{`"type":"int"`, `"type":"uint"`},
+		{`"receiver":"*T",`, ""},
+		{`"status":"Skipped"`, `"status":"Proven"`},
+		{`"requires":[]`, `"requires":[{}]`},
+		{"r == x", "r == x;"},
+		{"r == x", "r == y"},
+		{"r == x", "r == true"},
+		{"r == x", "r == x--x"},
+		{"r == x", "r == x // comment"},
+		{"r == x", "r == ("},
+		{"dev", "\xff"},
+	} {
+		t.Run(tc.now, func(t *testing.T) {
+			bad := []byte(strings.Replace(string(base), tc.old, tc.now, 1))
+			expectComparison(t, base, bad, 3, "HEAD:")
+			expectComparison(t, bad, base, 3, "BASE:")
+		})
+	}
+	expectComparison(t, base, append(slices.Clone(base), base...), 3, "HEAD:")
+	for _, status := range []Status{NoTargets, Violated, Unknown, Invalid, Error} {
+		d := compareFixture(t)
+		d.GoProof = "different"
+		d.Status = status
+		expectComparison(t, base, compareData(t, d), 3, string(status))
+		d.Status = Proven
+		f := &d.Packages[0].Functions[1]
+		f.Status = status
+		expectComparison(t, base, compareData(t, d), 3, string(status))
+		f.Status = Proven
+		f.Goals[0].Status = status
+		expectComparison(t, base, compareData(t, d), 3, string(status))
+	}
+}
+
+func TestCompareConfiguration(t *testing.T) {
+	d := compareFixture(t)
+	d.Build.Patterns = []string{".", "./sub"}
+	base := compareData(t, d)
+	d.Build.Tags = []string{"a", "z", "a"}
+	d.Build.Patterns = []string{"./sub", "."}
+	expectComparison(t, base, compareData(t, d), 0)
+	d.Packages[0].Path = "other"
+	d.GoProof = "next"
+	b := &d.Build
+	*b.Go, *b.GOOS, *b.GOARCH, *b.IntBits, *b.Cgo, *b.GoFlags = "go1.27.6", "darwin", "arm64", 64, true, "-v"
+	b.Tags, b.Patterns = []string{}, []string{"."}
+	d.Solver.Name = "another"
+	*d.Solver.Version = "5.4.1 - build hashcode abc"
+	slices.Reverse(d.Solver.Parameters)
+	d.Solver.Budget = "2s"
+	expectComparison(t, base, compareData(t, d), 2, "goproof:", "build.go:", "build.goos:", "build.goarch:", "intBits: 32 -> 64", "cgo: false -> true", "goFlags:", "tags:", "patterns:", "solver.name:", "solver.version:", "5.4.1 - build hashcode abc", "parameters:", "budget:")
+}
+
+func TestCompareConditions(t *testing.T) {
+	d := compareFixture(t)
+	f := &d.Packages[0].Functions[1]
+	f.Pos.Line = 10
+	f.Requires = []JSONCondition{{"x >= 0", JSONPosition{"p.go", 7, 1}}}
+	f.Goals[0].Expr = "r == x - -0"
+	base := compareData(t, d)
+	f.Pos.Line++
+	f.Goals[0].Expr = "r==x-\t-0"
+	f.Goals[0].Pos.Byte = 9
+	slices.Reverse(f.Goals)
+	expectComparison(t, base, compareData(t, d), 0)
+	f.Goals[1].Expr = "r==x"
+	duplicate := compareData(t, d)
+	expectComparison(t, base, duplicate, 1, "sample.F ensures -", "r == x - -0 (1 -> 0)", "r==x (1 -> 2)")
+	expectComparison(t, duplicate, base, 1, "(2 -> 1)", "(0 -> 1)")
+	f.Goals = f.Goals[:1]
+	d.Counts.Goals = 1
+	d.Counts.ByStatus[Proven] = 1
+	expectComparison(t, duplicate, compareData(t, d), 1, "(2 -> 1)")
+	expectComparison(t, base, compareData(t, d), 1, "(1 -> 0)")
+	f.Requires[0].Expr = "x == 0"
+	expectComparison(t, base, compareData(t, d), 1, "F requires -", "x >= 0", "F requires +", "x == 0")
+	f.Requires[0].Expr = "r == 0"
+	expectComparison(t, base, compareData(t, d), 3, "requires")
+}
+
+func TestCompareDeclarations(t *testing.T) {
+	d := compareFixture(t)
+	base := compareData(t, d)
+	p := &d.Packages[0]
+	f := &p.Functions[1]
+	f.Signature.Inputs = append(f.Signature.Inputs, JSONParameter{"flag", "bool"})
+	expectComparison(t, base, compareData(t, d), 1, "F signature", "flag bool")
+	f.Signature.Inputs = f.Signature.Inputs[:1]
+	p.Files = []string{"q.go"}
+	for i := range p.Functions {
+		p.Functions[i].Pos.File = "q.go"
+	}
+	for i := range f.Goals {
+		f.Goals[i].Pos.File = "q.go"
+	}
+	expectComparison(t, base, compareData(t, d), 1, "file removed p.go", "file added q.go", "F moved")
+	f.Goals[0].Pos.File = "p.go"
+	p.Files = append(p.Files, "p.go")
+	expectComparison(t, base, compareData(t, d), 3, "position")
+
+	d = compareFixture(t)
+	sub := compareFixture(t).Packages[0]
+	sub.Path += "/sub"
+	d.Packages = append(d.Packages, sub)
+	d.Counts = JSONCounts{Functions: 4, Annotated: 2, Skipped: 2, Goals: 4, ByStatus: d.Counts.ByStatus}
+	d.Counts.ByStatus[Proven] = 4
+	pair := compareData(t, d)
+	slices.Reverse(d.Packages)
+	expectComparison(t, pair, compareData(t, d), 0)
+	d.Packages[0].Path = "example.org/new"
+	expectComparison(t, pair, compareData(t, d), 1, "sample/sub package removed", "sample/sub.F function removed", "new.F function added")
+	d.Packages[0].Path = d.Packages[1].Path
+	expectComparison(t, pair, compareData(t, d), 3, "duplicate package")
+	d.Packages[0].Path = sub.Path
+	p = &d.Packages[1]
+	p.Functions = p.Functions[:1]
+	d.Counts.Functions--
+	d.Counts.Annotated--
+	d.Counts.Goals = 2
+	d.Counts.ByStatus[Proven] = 2
+	removed := compareData(t, d)
+	expectComparison(t, pair, removed, 1, "sample.F function removed")
+	extra := p.Functions[0]
+	extra.Pos.Line = 8
+	extra.Receiver = "T"
+	p.Functions = append(p.Functions, extra)
+	d.Counts.Functions++
+	d.Counts.Skipped++
+	expectComparison(t, pair, compareData(t, d), 3, "duplicate method")
+	p.Functions[1].Receiver = "*Other[A, B]"
+	expectComparison(t, removed, compareData(t, d), 0)
+	p.Functions[1].Receiver = ""
+	expectComparison(t, removed, compareData(t, d), 0)
+	expectComparison(t, pair, compareData(t, d), 1, "sample.F Proven", "Skipped")
+}
+
+func TestCompareSpecialNames(t *testing.T) {
+	d := compareFixture(t)
+	p := &d.Packages[0]
+	p.Functions[1].Name = "_"
+	base := compareData(t, d)
+	expectComparison(t, base, base, 0)
+	skipped := p.Functions[0]
+	skipped.Name = "init"
+	skipped.Receiver = ""
+	for _, line := range []int{9, 10} {
+		skipped.Pos.Line = line
+		p.Functions = append(p.Functions, skipped)
+		d.Counts.Functions++
+		d.Counts.Skipped++
+	}
+	expectComparison(t, base, compareData(t, d), 0)
+	p.Functions[2].Name = "_"
+	expectComparison(t, base, compareData(t, d), 3, "duplicate function")
+	p.Functions[2].Name = "Normal"
+	p.Functions[2].Pos = JSONPosition{"p.go", 5, 15}
+	expectComparison(t, base, compareData(t, d), 3, "position")
+}
+
+func TestCompareEmptyScope(t *testing.T) {
+	d := compareFixture(t)
+	base := compareData(t, d)
+	d.Packages[0].Functions = d.Packages[0].Functions[:1]
+	d.Counts = JSONCounts{Functions: 1, Skipped: 1, ByStatus: d.Counts.ByStatus}
+	d.Counts.ByStatus[Proven] = 0
+	expectComparison(t, base, compareData(t, d), 3, "no goals")
+}
