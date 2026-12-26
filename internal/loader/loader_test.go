@@ -4,9 +4,11 @@ import (
 	"go/ast"
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -22,7 +24,7 @@ func fixture(t *testing.T, files map[string]string) Config {
 			t.Fatal(err)
 		}
 	}
-	return Config{Dir: dir, Env: append(os.Environ(), "GOFLAGS=", "GOWORK=off", "CGO_ENABLED=0")}
+	return Config{Dir: dir, Env: append(os.Environ(), "GOENV=off", "GOFLAGS=", "GOWORK=off", "CGO_ENABLED=0")}
 }
 
 func only(t *testing.T, r Result) Package {
@@ -147,5 +149,63 @@ func TestTagSelection(t *testing.T) {
 	c.Tags = []string{"other"}
 	if p := only(t, Load(t.Context(), c)); len(p.Files) != 1 || filepath.Base(p.Files[0].Name) != "base.go" {
 		t.Fatal(p.Selected)
+	}
+}
+
+func TestOverlay(t *testing.T) {
+	const active = "-overlay=overlay.json"
+	const mapping = `{"Replace":{"base.go":"replacement.txt"}}`
+	for _, tt := range []struct {
+		name, flags, saved string
+		reject             bool
+	}{
+		{"existing", active, "", true},
+		{"double", "--overlay=overlay.json -tags=demo", "", true},
+		{"single quotes", "-tags=demo '-overlay=with space.json'", "", true},
+		{"double quotes", `"--overlay=with space.json"`, "", true},
+		{"saved", "", active, true},
+		{"override saved", "-tags=bench-overlay", active, false},
+		{"last active", "--overlay= " + active, "", true},
+		{"last empty", active + " --overlay=", "", false},
+		{"empty", "-overlay=", "", false},
+		{"default", "", "", false},
+		{"other value", "'-ldflags=-s -overlay=overlay.json'", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := fixture(t, map[string]string{
+				"go.mod":          "module example.org/m\ngo 1.26.0\n",
+				"base.go":         "package m\n//proof:ensures r == x\nfunc F(x int) (r int) {return x}\n",
+				"replacement.txt": "package m\nimport _ \"fmt\"\n//proof:ensures r == x\nfunc F(x int) (r int) {return -x}\n",
+				"overlay.json":    mapping,
+				"with space.json": mapping,
+				"env":             "GOFLAGS=" + tt.saved + "\n",
+			})
+			c.Env = append(c.Env, "GOENV="+filepath.Join(c.Dir, "env"), "GOFLAGS="+tt.flags)
+			// Only the replacement imports fmt. Check which source Go actually selected.
+			cmd := exec.CommandContext(t.Context(), "go", "list", "-f", "{{.Imports}}", ".")
+			cmd.Dir, cmd.Env = c.Dir, c.Env
+			out, err := cmd.Output()
+			if err != nil || (strings.TrimSpace(string(out)) == "[fmt]") != tt.reject {
+				t.Fatalf("go list imports = %q, err = %v", out, err)
+			}
+			r := Load(t.Context(), c)
+			if tt.reject {
+				if !r.Incomplete() || len(r.Packages) != 0 || len(r.Errors) != 1 || !strings.Contains(r.Errors[0].Error(), "overlay") {
+					t.Fatalf("expected overlay error with no packages, got %+v", r)
+				}
+			} else if p := only(t, r); len(p.Files) != 1 || filepath.Base(p.Files[0].Name) != "base.go" {
+				t.Fatal(p.Selected)
+			}
+		})
+	}
+}
+
+func TestMalformedOverlay(t *testing.T) {
+	for _, flags := range []string{"-overlay", "'-overlay=with space.json"} {
+		c := fixture(t, map[string]string{"go.mod": "module example.org/m\ngo 1.26.0\n", "base.go": "package m"})
+		c.Env = append(c.Env, "GOFLAGS="+flags)
+		if r := Load(t.Context(), c); !r.Incomplete() || len(r.Packages) != 0 {
+			t.Fatalf("%q: %+v", flags, r)
+		}
 	}
 }

@@ -77,13 +77,24 @@ func Load(ctx context.Context, c Config, patterns ...string) Result {
 		r.Errors = []error{fmt.Errorf("go env: %w", err)}
 		return r
 	}
-	var env struct{ GOVERSION, GOOS, GOARCH, CGO_ENABLED, GOFLAGS string }
+	var env struct {
+		GOVERSION, GOOS, GOARCH, CGO_ENABLED string
+		GOFLAGS                              *string
+	}
 	if err = json.Unmarshal(out, &env); err != nil {
 		r.Errors = []error{fmt.Errorf("go env: %w", err)}
 		return r
 	}
 	r.Build.GoVersion, r.Build.GOOS, r.Build.GOARCH = env.GOVERSION, env.GOOS, env.GOARCH
-	r.Build.Cgo, r.Build.GOFLAGS = env.CGO_ENABLED == "1", env.GOFLAGS
+	if env.GOFLAGS == nil {
+		r.Errors = []error{fmt.Errorf("go env: missing GOFLAGS")}
+		return r
+	}
+	r.Build.Cgo, r.Build.GOFLAGS = env.CGO_ENABLED == "1", *env.GOFLAGS
+	if err := checkOverlay(r.Build.GOFLAGS); err != nil {
+		r.Errors = []error{err}
+		return r
+	}
 
 	// ParseFile may run concurrently. Keep the exact bytes used for each tree.
 	var sources sync.Map
@@ -115,6 +126,42 @@ func Load(ctx context.Context, c Config, patterns ...string) Result {
 		r.Packages = append(r.Packages, p)
 	}
 	return r
+}
+
+// Match cmd/internal/quoted.Split: quotes only at the start of a field,
+// no escapes. Go applies repeated string flags in order, including empty values.
+func checkOverlay(flags string) error {
+	const space = " \t\r\n"
+	var overlay string
+	for {
+		flags = strings.TrimLeft(flags, space)
+		if flags == "" {
+			break
+		}
+		var arg string
+		if flags[0] == '"' || flags[0] == '\'' {
+			var ok bool
+			arg, flags, ok = strings.Cut(flags[1:], flags[:1])
+			if !ok {
+				return fmt.Errorf("cannot determine overlay: unterminated quote in GOFLAGS")
+			}
+		} else if i := strings.IndexAny(flags, space); i >= 0 {
+			arg, flags = flags[:i], flags[i+1:]
+		} else {
+			arg, flags = flags, ""
+		}
+		name, value, ok := strings.Cut(arg, "=")
+		if name == "-overlay" || name == "--overlay" {
+			if !ok {
+				return fmt.Errorf("missing value for %s in GOFLAGS", name)
+			}
+			overlay = value
+		}
+	}
+	if overlay != "" {
+		return fmt.Errorf("unsupported -overlay in GOFLAGS: parsed files may differ from the build")
+	}
+	return nil
 }
 
 func collect(root *packages.Package, sources *sync.Map) Package {
