@@ -34,6 +34,12 @@ contribute goals.
 * GoProof reads the Go environment, including `GOFLAGS`. By default it
   supplies no extra tags. A nonempty `-tags=demo,debug` supplies a
   comma-separated list that overrides tags from `GOFLAGS`.
+* The CLI rejects an active `-overlay` in `GOFLAGS`, including settings
+  from `GOENV`. Go may build different contents under the same file name
+  that GoProof reads from disk. To check that build, apply the overlay's
+  replacements, additions and deletions to a separate copy of the source
+  tree. Run GoProof in that copy without the overlay, keeping the other
+  build settings unchanged.
 * `-timeout` sets one budget per function, shared across its goals.
   The default is `30s`. Use a duration such as `5s` or `2m`. Zero expires
   immediately. Negative durations and invalid flags give exit 3.
