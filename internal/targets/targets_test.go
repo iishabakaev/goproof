@@ -157,3 +157,32 @@ func TestOnlyInvalid(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestDirectiveBytes(t *testing.T) {
+	for _, tc := range []struct {
+		line    string
+		column  int
+		message string
+	}{
+		{"//proof:ensures r == 1\r0", 23, "возврат каретки"},
+		{"//proof:ensures r == \rmissing", 22, "возврат каретки"},
+		{"//proof:ensures r == missing", 22, "unknown name"},
+		{"//proof:req\ruires x >= 0", 12, "возврат каретки"},
+	} {
+		src := "package p\r\n" + tc.line + "\r\n//proof:ensures r == x\r\nfunc F(x int)(r int){return x}\r\n" +
+			"//proof:ensures r == 10\r\nfunc G()(r int){return 10}"
+		cfg := fixture(t, map[string]string{"p.go": src})
+		r := Collect(loader.Load(t.Context(), cfg, "."))
+		if r.Incomplete() || len(r.Functions) != 2 || len(r.FileInvalid) != 0 {
+			t.Fatal(r)
+		}
+		f, g := r.Functions[0], r.Functions[1]
+		if f.Status != Invalid || len(f.Goals) != 0 || len(f.Diagnostics) != 1 || g.Status != Ready || len(g.Goals) != 1 {
+			t.Fatalf("%q: %v", tc.line, r.Functions)
+		}
+		d := f.Diagnostics[0]
+		if d.Position.Line != 2 || d.Position.Column != tc.column || !strings.Contains(d.Message, tc.message) {
+			t.Fatalf("%q: %v", tc.line, d)
+		}
+	}
+}
