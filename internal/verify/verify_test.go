@@ -65,6 +65,40 @@ func F(x bool) (r bool) {
 }
 `
 
+func TestPathLimit(t *testing.T) {
+	for _, tc := range []struct {
+		paths, calls int
+		want         Status
+	}{
+		{127, 2 + 4*127, Proven},
+		{128, 2 + 4*128, Proven},
+		{129, 1, Unknown},
+	} {
+		f := load(t, "386", "package p\n"+strings.Repeat("//proof:ensures r == x\n", 4)+
+			"func F(x bool) (r bool) {\n"+strings.Repeat("if x { return x }\n", tc.paths-1)+"return x\n}")
+		calls := 0
+		solve := func(_ context.Context, q proof.Query) (solver.Result, error) {
+			calls++
+			if q.Kind == proof.Preconditions {
+				return solver.Result{Status: solver.Sat, Version: "test"}, nil
+			}
+			return solver.Result{Status: solver.Unsat, Version: "test"}, nil
+		}
+		r := Check(t.Context(), f, time.Second, solve)
+		outcomes(t, r, tc.want, tc.want, tc.want, tc.want)
+		if calls != tc.calls || len(r.Errors) != 0 || r.Version != "test" {
+			t.Fatalf("%d paths: %d calls, errors %v, version %q", tc.paths, calls, r.Errors, r.Version)
+		}
+		if tc.want == Unknown {
+			for _, g := range r.Goals {
+				if g.Reason != r.StopReason || g.Reason.Error() != "path limit 128, attempted 129" {
+					t.Fatal(g.Reason)
+				}
+			}
+		}
+	}
+}
+
 func TestPrerequisites(t *testing.T) {
 	f := load(t, "386", choices)
 	for _, tc := range []struct {

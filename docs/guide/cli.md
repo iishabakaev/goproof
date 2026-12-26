@@ -156,6 +156,26 @@ diagnostic and `incomplete=true` (exit 3).
 CGO_ENABLED=0 PATH="$(go env GOROOT)/bin" ./goproof ./examples/allocate
 ```
 
+## Path limit
+
+GoProof counts up to 128 syntactic paths per function, including
+unreachable paths. Different branch decisions can lead to the same
+`return` and still count separately. All goals share this count.
+On attempt 129, GoProof discards the partial traversal before checking
+coverage or looking for violations. Every goal in that function stays
+open. Even a real defect can go undetected.
+
+Look for `path limit 128, attempted 129` in the text report or in
+`diagnostics[].message` on the function and each goal in JSON.
+For this function alone, expect `status` of `Unknown`, `incomplete` set
+to true and all its goals included in `counts.open`. Analysis exits 2.
+Comparison rejects an incomplete report on either side with exit 3.
+
+Increasing `-timeout` can help with `Unknown(timeout)` when the function
+runs out of time. It cannot raise the path limit. Simplify the branching
+and check the contract again. The path count does not bound recursion
+depth, formula length or the number of goals. It gives no memory guarantee.
+
 ## Compare proof scope
 
 `-json` writes one UTF-8 JSON document (schema 1) to stdout, including

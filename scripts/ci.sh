@@ -38,6 +38,9 @@ printf '%s\n' \
     examples/allocate/TestAllocate \
     internal/concrete/{TestGoWidths,TestFourBit} \
     internal/formula/TestFourBit \
+    internal/verify/TestZ3Continuations/{386,amd64}/{F0,F1,F2,F4,F6,F8,early,late,independent,unreachable} \
+    internal/proof/TestZ3ContinuationGap/{386,amd64} \
+    internal/verify/{TestContinuationStops,TestZ3ContinuationBadModel} \
     cmd/goproof/{TestCLIAllocate,TestCLISemanticsZ3,TestCLISelection,TestFailureCLI,TestFailureSolverOutcomes} \
     cmd/goproof/TestCLISelection/{valid,requiresOnly,empty,typo,detached,name,type,shadow,call,panic,loop,uint} \
     cmd/goproof/TestCLISelection/{format/{before,after},tags/{both,first}} \

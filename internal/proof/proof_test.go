@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/iishabakaev/goproof/internal/concrete"
+	"github.com/iishabakaev/goproof/internal/formula"
 	"github.com/iishabakaev/goproof/internal/loader"
 	"github.com/iishabakaev/goproof/internal/paths"
 	"github.com/iishabakaev/goproof/internal/solver"
@@ -87,6 +88,46 @@ func TestPrerequisites(t *testing.T) {
 				t.Fatal(r.Reason)
 			}
 		})
+	}
+}
+
+func TestPathLimitBeforeEncoding(t *testing.T) {
+	f := load(t, "amd64", branches)
+	e, err := formula.New(t.Context(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, canceled := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		walk := func(ctx context.Context, f targets.Function, visit func(paths.Path) error) error {
+			return paths.Walk(ctx, f, func(p paths.Path) error {
+				for range 128 {
+					if err := visit(p); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if canceled {
+					cancel()
+				}
+				// Neither the guard nor the return may be encoded on attempt 129.
+				return visit(paths.Path{Branches: []paths.Branch{{}}})
+			})
+		}
+		exits, covered, err := encodePaths(ctx, f, e, walk)
+		cancel()
+		if exits != nil || covered != "" {
+			t.Fatal("returned partial paths or coverage")
+		}
+		if canceled {
+			if !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+		} else {
+			var limit *PathLimitError
+			if !errors.As(err, &limit) || limit.Limit != 128 || limit.Attempted != 129 {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
