@@ -35,8 +35,7 @@ binary for every run. A stock binary can report `plugin "goproof" not found`.
 
 Create a module with its own `go.mod` and copy the
 [run configuration](../../examples/golangci-lint/.golangci.yml) into it.
-In an existing module, merge the settings into its configuration and
-adjust the path to the binary. The module needs no GoProof dependency.
+The module needs no GoProof dependency.
 
 ```sh
 # check prepare-module exit=0 expect=ok
@@ -47,18 +46,34 @@ cp examples/allocate/allocate.go examples/golangci-lint/.golangci.yml quota/
 
 The example enables only `goproof` with `linters.default: none` and
 `linters.enable: [goproof]`. It sets `linters.settings.custom.goproof.type`
-to `module`. Use a fresh cache on **every** run, even after switching back
-to a previous solver.
+to `module`. Run [check.sh](../../examples/golangci-lint/check.sh) from the
+package directory. It checks `.` with the stock Go toolchain, `GOWORK=off`,
+no extra tags and the example configuration. Keep the files, configuration
+and environment fixed throughout each run. The script creates fresh Go and
+linter caches each time. A warm cache can bypass the analyzer entirely.
+
+The script checks the effective `go env GOFLAGS` before running either tool.
+It rejects **all** nonempty flags, including overlays, and any configured
+or installed `gopackagesdriver`. Do not clear flags to bypass this check.
+With an overlay the linter can read the old file from disk for both the
+syntax tree and the source bytes and report no issues. Apply the replacement
+to a separate checkout and check that copy instead.
+
+The script stops if `go list .` fails or selects any `CgoFiles` in the
+package. The analyzer cannot map transformed cgo files in the build cache
+back to the original source reliably. Setting `CGO_ENABLED=0` checks a
+different file selection. Ordinary generated Go files remain in scope.
+Direct invocations skip these safeguards. For other package patterns or
+build settings, repeat the preflight with the same selection as the driver.
+
+A `//line` directive can change the location printed by the driver. Look
+inside the message for the physical file, line and column, including the
+unsupported operation for `Unknown`. A violation gives both the contract
+and return locations.
 
 ```sh
 # check lint-clean exit=0 expect=lint-clean
-(
-    cd quota
-    cache=$(mktemp -d) || exit 1
-    trap 'rm -rf "$cache"' EXIT
-    GOWORK=off GOLANGCI_LINT_CACHE="$cache" \
-        ../examples/golangci-lint/custom-gcl run -c .golangci.yml .
-)
+(cd quota && sh ../examples/golangci-lint/check.sh lint)
 ```
 
 Expect exit 0 and no issues. Now make the rejection branch grant the
@@ -73,13 +88,7 @@ sed -e 's/used >= 0/used == 8/' -e 's/limit >= used/limit == 10/' \
 
 ```sh
 # check lint-broken exit=1 expect=lint-violations
-(
-    cd quota
-    cache=$(mktemp -d) || exit 1
-    trap 'rm -rf "$cache"' EXIT
-    GOWORK=off GOLANGCI_LINT_CACHE="$cache" \
-        ../examples/golangci-lint/custom-gcl run -c .golangci.yml .
-)
+(cd quota && sh ../examples/golangci-lint/check.sh lint)
 ```
 
 Expect exit 1 and **two** `Violated` issues from `goproof`. At
@@ -103,7 +112,7 @@ step with the same target, tags and package selection as the linter.
 ```sh
 # check prove-quota exit=0 expect=proven4
 CGO_ENABLED=0 go build -o goproof ./cmd/goproof
-(cd quota && GOWORK=off ../goproof .)
+(cd quota && sh ../examples/golangci-lint/check.sh prove)
 ```
 
 Expect four `Proven` goals and exit 0. To see why lint alone is insufficient,
@@ -116,18 +125,12 @@ sed '/^\/\/proof:/d' examples/allocate/allocate.go > quota/allocate.go
 
 ```sh
 # check lint-plain exit=0 expect=lint-clean
-(
-    cd quota
-    cache=$(mktemp -d) || exit 1
-    trap 'rm -rf "$cache"' EXIT
-    GOWORK=off GOLANGCI_LINT_CACHE="$cache" \
-        ../examples/golangci-lint/custom-gcl run -c .golangci.yml .
-)
+(cd quota && sh ../examples/golangci-lint/check.sh lint)
 ```
 
 ```sh
 # check prove-plain exit=2 expect=no-targets
-(cd quota && GOWORK=off ../goproof .)
+(cd quota && sh ../examples/golangci-lint/check.sh prove)
 ```
 
 The linter still exits 0 without issues. The CLI reports `Skipped` for
