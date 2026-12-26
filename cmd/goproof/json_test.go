@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -71,6 +72,65 @@ func TestJSONOutcomes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCLISignatureCall(t *testing.T) {
+	bin, dir := buildCLI(t), tempModule(t)
+	const src = `package p
+type T interface { First() bool; Last() bool }
+//line virtual.go:90
+//proof:ensures missing
+//proof:ensures ok
+func F(я T) (ok bool) {
+	if false {
+		return я.First()
+	}
+	return я.Last()
+}
+`
+	writeSource(t, dir, "p.go", src)
+	run := func(code int, args ...string) string {
+		t.Helper()
+		out, stderr, got := runCLI(t, bin, dir, []string{"PATH=" + filepath.Join(runtime.GOROOT(), "bin")}, args...)
+		if got != code || stderr != "" {
+			t.Fatalf("exit %d, want %d, stderr %q\n%s", got, code, stderr, out)
+		}
+		return out
+	}
+	const signature = "допустимы только встроенные int и bool"
+	const call = "вызов First не поддерживается. Проверка типов контракта пропущена"
+	out := run(2, ".")
+	requireFailureText(t, out,
+		"p.go:6:11: Unknown p.F: "+signature+"\n",
+		"p.go:8:13: Unknown p.F: "+call+"\n",
+		"summary: Unknown functions=1 open=2 incomplete=false\n")
+	if strings.Count(out, " (open): "+signature+"\n") != 2 || strings.Count(out, "Unknown p.F: ") != 2 {
+		t.Fatal(out)
+	}
+	d := decodeReport(t, run(2, "-json", "."))
+	if d.Status != report.Unknown || d.Incomplete || d.Solver.Version != nil || d.Counts.Open != 2 ||
+		d.Counts.Goals != 2 || len(d.Packages) != 1 || len(d.Packages[0].Functions) != 1 {
+		t.Fatal(d)
+	}
+	f := d.Packages[0].Functions[0]
+	want := []report.JSONDiagnostic{
+		{Message: signature, Pos: &report.JSONPosition{File: "p.go", Line: 6, Byte: 11}},
+		{Message: call, Pos: &report.JSONPosition{File: "p.go", Line: 8, Byte: 13}},
+	}
+	if f.Status != report.Unknown || len(f.Goals) != 2 || !reflect.DeepEqual(f.Diagnostics, want) {
+		t.Fatal(f)
+	}
+	for _, goal := range f.Goals {
+		if goal.Status != report.Unknown || len(goal.Diagnostics) != 0 {
+			t.Fatal(goal)
+		}
+	}
+
+	writeSource(t, dir, "p.go", src+"var _ = undefinedName\n")
+	d = decodeReport(t, run(3, "-json", "."))
+	if d.Status != report.Error || !d.Incomplete || d.Counts.Goals != 0 || len(d.Packages) != 1 || len(d.Packages[0].Functions) != 0 {
+		t.Fatal(d)
 	}
 }
 

@@ -110,6 +110,88 @@ func WrongType()(r int){return 0}
 	}
 }
 
+func TestSignatureSelectorCalls(t *testing.T) {
+	const src = `package p
+import lib "example.org/dep"
+//proof:ensures true
+func Chain(x lib.T) (r int) { return x.Next().Read() }
+//proof:ensures true
+func Package(x lib.T) (r int) { return (lib.Pick)() }
+//proof:ensures true
+func Generic(x lib.T) (r int) { return lib.Id[int](x.Read()) }
+//proof:ensures true
+func Pair(x lib.T) (r int) { return lib.First[int, int](1, 2) }
+//proof:ensures true
+func SkipNonCalls(x lib.T) (r int) {
+	_ = lib.N(x.Value)
+	_ = x.Next
+	_ = lib.T.Read
+	_ = lib.List[0]()
+	return (x.Read)()
+}
+//proof:ensures true
+func Shadow(x lib.T) (r int) { lib := x; return lib.Pick() }
+//proof:ensures true
+func Body(x int) (r int) { return lib.Pick() }
+//proof:ensures true
+//proof:ensures r ==
+func Syntax(x lib.T) (r int) { return x.Read() }
+//proof:enures true
+func Typo(x lib.T) (r int) { return x.Read() }
+func Plain(x lib.T) int { return x.Read() }
+`
+	cfg := fixture(t, map[string]string{
+		"p.go": src,
+		"dep/dep.go": `package dep
+type N int
+type T struct { Value int; Pick func() int }
+func (x T) Next() T { return x }
+func (x T) Read() int { return x.Value }
+func Pick() int { return 0 }
+func Id[A any](x A) A { return x }
+func First[A, B any](x A, y B) A { return x }
+var List []func() int
+`,
+	})
+	r := Collect(loader.Load(t.Context(), cfg))
+	want := []struct {
+		name         string
+		status       Status
+		goals, diags int
+		call         string
+	}{
+		{"Chain", Unknown, 1, 2, "Next"},
+		{"Package", Unknown, 1, 2, "Pick"},
+		{"Generic", Unknown, 1, 2, "Id"},
+		{"Pair", Unknown, 1, 2, "First"},
+		{"SkipNonCalls", Unknown, 1, 2, "Read"},
+		{"Shadow", Unknown, 1, 1, ""},
+		{"Body", Unknown, 1, 1, ""},
+		{"Syntax", Invalid, 0, 1, ""},
+		{"Typo", Invalid, 0, 1, ""},
+		{"Plain", Skipped, 0, 0, ""},
+	}
+	if r.Incomplete() || len(r.Functions) != len(want) {
+		t.Fatal(r)
+	}
+	for i, w := range want {
+		f := r.Functions[i]
+		if f.Decl.Name.Name != w.name || f.Status != w.status || len(f.Goals) != w.goals || len(f.Diagnostics) != w.diags {
+			t.Errorf("want %+v, got %+v", w, f)
+			continue
+		}
+		if w.call != "" && !strings.Contains(f.Diagnostics[1].Message, "вызов "+w.call+" ") {
+			t.Errorf("%s: want %s, got %+v", w.name, w.call, f.Diagnostics)
+		}
+		if w.goals > 0 && (f.Goals[0].Checked != nil) != (w.name == "Body") {
+			t.Errorf("%s: unexpected contract type check", w.name)
+		}
+		if w.name == "Body" && f.Diagnostics[0].Message != "вызовы и преобразования не поддерживаются" {
+			t.Error(f.Diagnostics)
+		}
+	}
+}
+
 func TestRootsAndTags(t *testing.T) {
 	cfg := fixture(t, map[string]string{
 		"good/p.go":   "package good\nfunc Skip(){for{}}",

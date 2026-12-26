@@ -141,6 +141,17 @@ func TestDiagnostics(t *testing.T) {
 	}{
 		{"Proven and Skipped", identity + "func Skip() {}",
 			[]solver.Result{sat, closed, closed}, nil},
+		{"unsupported signature next to proven", `type T interface { Read() int }
+//line virtual.go:90
+//proof:ensures r == 1
+//proof:ensures r > 0
+func G(я T) (r int) {
+	return я.Read()
+}
+` + identity, []solver.Result{sat, closed, closed}, []string{
+			"p.go:6:11: Unknown p.G: допустимы только встроенные int и bool (p.go:6:11)",
+			"p.go:7:12: Unknown p.G: вызов Read не поддерживается. Проверка типов контракта пропущена (p.go:7:12)",
+		}},
 		{"contradiction", "//proof:requires x\n//proof:requires !x\n" + identity,
 			[]solver.Result{closed}, []string{"p.go:2:1: Invalid p.F: unsatisfiable preconditions"}},
 		{"unknown preconditions", identity, []solver.Result{open},

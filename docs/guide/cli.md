@@ -96,6 +96,33 @@ GoProof rechecks the witness against the source without executing the
 package. Different inputs can expose the same defect. See the
 [32-bit overflow example](contracts.md#overflow-on-two-targets).
 
+### Unsupported signatures and calls
+
+When the directives parse but the signature is unsupported, GoProof
+skips type checking the contract. It also points to the first call
+through a selector that Go identifies as a method or package function,
+even in unreachable code. To see both diagnostics, create a `demo`
+directory at the repository root and save this as `demo/price.go`.
+
+```go
+package demo
+
+type Amount int
+
+func (x Amount) Less(y Amount) bool { return x < y }
+
+//proof:ensures ok == (x < y)
+func Cheaper(x, y Amount) (ok bool) {
+	return x.Less(y)
+}
+```
+
+Run `./goproof ./demo`. The first `Unknown` diagnostic for `Cheaper` points
+to `Amount` at `price.go:8:19`. The second points to `Less` at
+`price.go:9:11`. With `./goproof -json ./demo`, both appear in the
+function's `diagnostics` array. The single goal stays open and both
+commands exit 2.
+
 ### Open goals and incomplete reports
 
 ```sh

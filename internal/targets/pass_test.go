@@ -140,6 +140,31 @@ func TestFromPassSelection(t *testing.T) {
 	}
 }
 
+func TestSignatureCallNeedsBinding(t *testing.T) {
+	const src = `package p
+type T interface { Read() int }
+//proof:ensures true
+func F(x T) (r int) { return x.Read() }
+//proof:ensures true
+func G(x T) (r int)
+`
+	pass := virtualPass(t, "amd64", map[string]string{"p.go": src})
+	for id := range pass.TypesInfo.Uses {
+		if id.Name == "Read" {
+			delete(pass.TypesInfo.Uses, id)
+		}
+	}
+	r, err := FromPass(pass)
+	if err != nil || len(r.Functions) != 2 {
+		t.Fatalf("%v: %v", r, err)
+	}
+	for _, f := range r.Functions {
+		if f.Status != Unknown || len(f.Diagnostics) != 1 || f.Diagnostics[0].Message != "допустимы только встроенные int и bool" {
+			t.Error(f)
+		}
+	}
+}
+
 const passSource = "package p\n//proof:ensures r == x\nfunc F(x int)(r int){return x + 1}\n"
 
 func TestFromPassErrors(t *testing.T) {

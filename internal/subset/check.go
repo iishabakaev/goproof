@@ -118,3 +118,34 @@ func Check(fn *ast.FuncDecl, info *types.Info, fset *token.FileSet) *Unknown {
 	})
 	return issue
 }
+
+// FirstSelectorCall finds the first method or package function called by
+// selector in source order. In x.F().G(), preorder visits the call to G first.
+func FirstSelectorCall(body *ast.BlockStmt, info *types.Info) *ast.Ident {
+	if body == nil || info == nil {
+		return nil
+	}
+	var first *ast.Ident
+	for node := range ast.Preorder(body) {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		fun := ast.Unparen(call.Fun)
+		switch inst := fun.(type) {
+		case *ast.IndexExpr:
+			fun = ast.Unparen(inst.X)
+		case *ast.IndexListExpr:
+			fun = ast.Unparen(inst.X)
+		}
+		sel, ok := fun.(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		// Uses also records qualified names. Exclude conversions and fields.
+		if _, ok := info.Uses[sel.Sel].(*types.Func); ok && (first == nil || sel.Sel.Pos() < first.Pos()) {
+			first = sel.Sel
+		}
+	}
+	return first
+}

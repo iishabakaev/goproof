@@ -143,12 +143,19 @@ func (f *Function) collect(ds []directive.Directive) {
 		f.Requires, f.Goals = nil, nil
 		return
 	}
+	var call *ast.Ident
 	if issue == nil {
 		issue = subset.Check(f.Decl, p.TypesInfo, p.FileSet)
+	} else {
+		call = subset.FirstSelectorCall(f.Decl.Body, p.TypesInfo)
 	}
 	if issue != nil {
 		f.Status = Unknown
 		f.Diagnostics = []Diagnostic{{p.Path, issue.Position, issue.Reason}}
+		if call != nil {
+			f.Diagnostics = append(f.Diagnostics, Diagnostic{p.Path, p.FileSet.PositionFor(call.Pos(), false),
+				"вызов " + call.Name + " не поддерживается. Проверка типов контракта пропущена"})
+		}
 		return
 	}
 	f.Status = Ready
