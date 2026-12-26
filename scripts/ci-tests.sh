@@ -12,7 +12,7 @@ required_sources() {
 check_tests() {
     jq -res --arg prefix "$(go list -m)/" --rawfile required "$1" '
         def name: (.Package | ltrimstr($prefix)) + "/" + .Test;
-        [.[] | select(.Action == "skip") | name] as $skipped |
+        [.[] | select(.Test and .Action == "skip") | name] as $skipped |
         (($required | split("\n") | map(select(length > 0))) -
             [.[] | select(.Test and .Action == "pass") | name]) as $missing |
         if $skipped == [] and $missing == [] then true
