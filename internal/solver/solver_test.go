@@ -74,6 +74,10 @@ func TestProcess(t *testing.T) {
 			os.Exit(2)
 		}
 	}
+	if field := os.Getenv("LIMIT_FIELD"); field != "" {
+		writeResponse(field)
+		os.Exit(0)
+	}
 	fmt.Print(os.Getenv("HEADER"))
 	if !strings.HasSuffix(os.Getenv("HEADER"), "\n") {
 		os.Exit(0)
@@ -100,7 +104,7 @@ func TestProcess(t *testing.T) {
 
 func fake(ctx context.Context, header, next, tail, mode string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProcess$")
-	cmd.Env = append(os.Environ(), "GOPROOF_SOLVER_HELPER=1", "HEADER="+header, "NEXT="+next, "TAIL="+tail, "MODE="+mode, "GORACE=atexit_sleep_ms=0")
+	cmd.Env = append(os.Environ(), "GOPROOF_SOLVER_HELPER=1", "LIMIT_FIELD=", "HEADER="+header, "NEXT="+next, "TAIL="+tail, "MODE="+mode, "GORACE=atexit_sleep_ms=0")
 	return cmd
 }
 
@@ -170,6 +174,79 @@ func TestMissingSolver(t *testing.T) {
 		r, err = Query(t.Context(), "", vars)
 		if r.Status != Error || err == nil || !strings.Contains(err.Error(), "variable") {
 			t.Fatal(r, err)
+		}
+	}
+}
+
+// Generate large responses in the child to avoid OS argument size limits.
+func writeResponse(field string) {
+	var n int
+	fmt.Sscan(os.Getenv("LIMIT_SIZE"), &n)
+	switch field {
+	case "version":
+		fmt.Print(strings.Repeat(" ", n-len(version)), version, "unsat\n")
+	case "status":
+		fmt.Print(version, strings.Repeat(" ", n-len("unsat\n")), "unsat\n")
+	case "response tail":
+		fmt.Print(version, "sat\n")
+		buf := bufio.NewWriter(os.Stdout)
+		buf.WriteString("(")
+		used := 2
+		for i := range modelSize {
+			count, _ := fmt.Fprintf(buf, "(v%d true)\n", i)
+			used += count
+		}
+		buf.WriteString(")")
+		buf.WriteString(strings.Repeat(" ", n-used))
+		buf.Flush()
+	case "stderr":
+		fmt.Fprint(os.Stderr, strings.Repeat("x", n))
+		if n > maxStderr {
+			time.Sleep(time.Minute)
+		}
+		fmt.Print(version, "unsat\n")
+	}
+}
+
+const modelSize = 8192
+
+func TestResponseLimits(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		limit int
+	}{{"version", maxLine}, {"status", maxLine}, {"response tail", maxTail}, {"stderr", maxStderr}} {
+		for _, size := range []int{tc.limit - 1, tc.limit, tc.limit + 1} {
+			t.Run(fmt.Sprintf("%s/%d", tc.field, size), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				cmd := fake(ctx, "", "", "", "")
+				cmd.Env = append(cmd.Env, "LIMIT_FIELD="+tc.field, fmt.Sprintf("LIMIT_SIZE=%d", size))
+				var vars []Variable
+				if tc.field == "response tail" {
+					for i := range modelSize {
+						vars = append(vars, Variable{fmt.Sprintf("v%d", i), 0})
+					}
+				}
+				r, err := run(ctx, cmd, "(assert true)", vars)
+				switch {
+				case size > tc.limit:
+					if r.Status != Error || r.Values != nil || err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%s exceeds %d bytes", tc.field, tc.limit)) {
+						t.Fatalf("%s %.120v", r.Status, err)
+					}
+				case tc.field == "stderr":
+					if r.Status != Error || err == nil || err.Error() != "z3: unexpected stderr: "+strings.Repeat("x", size) {
+						t.Fatalf("%s %.120v", r.Status, err)
+					}
+				case tc.field == "response tail":
+					if r.Status != Sat || err != nil || len(r.Values) != modelSize || !r.Values["v8191"].Bool {
+						t.Fatalf("%s %.120v", r.Status, err)
+					}
+				default:
+					if r.Status != Unsat || err != nil {
+						t.Fatal(r, err)
+					}
+				}
+			})
 		}
 	}
 }

@@ -3,7 +3,6 @@ package solver
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -90,26 +89,87 @@ func (r *Result) execute(ctx context.Context, cmd *exec.Cmd, formula string, var
 		return err
 	}
 	defer out.Close()
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	diag, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	defer diag.Close()
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	err = r.exchange(ctx, in, bufio.NewReader(out), formula, names, widths)
-	if err != nil {
+
+	// A descendant may keep any pipe open after Z3 dies. Interrupt both
+	// directions and preserve the first failure over subsequent close errors.
+	ctx, abort := context.WithCancelCause(ctx)
+	defer abort(nil)
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(stopped)
 		_ = cmd.Process.Kill()
+		out.Close()
+		diag.Close()
+		in.Close()
+	})
+	diagnostics := make(chan string)
+	go func() {
+		data, err := readBounded(diag, "stderr", maxStderr)
+		if err != nil {
+			abort(err)
+		}
+		diagnostics <- data
+	}()
+	if err := r.exchange(ctx, in, bufio.NewReaderSize(out, maxLine), formula, names, widths); err != nil {
+		abort(err)
 	}
+	stderr := <-diagnostics
+	// Wait closes the pipes, so both readers must finish first.
 	waitErr := cmd.Wait()
-	if err != nil {
+	if !stop() {
+		<-stopped
+	}
+	if err := context.Cause(ctx); err != nil {
 		return err
 	}
 	if waitErr != nil {
-		return fmt.Errorf("%w: %s", waitErr, stderr.String())
+		return fmt.Errorf("%w: %s", waitErr, stderr)
 	}
-	if stderr.Len() != 0 {
-		return fmt.Errorf("unexpected stderr: %s", stderr.String())
+	if stderr != "" {
+		return fmt.Errorf("unexpected stderr: %s", stderr)
 	}
 	return nil
+}
+
+const (
+	// Version (including build metadata) and status are normally under
+	// 100 bytes. Allow one 4 KiB line including the newline.
+	maxLine = 4 << 10
+	// Enough for 65536 entries at 128 bytes each, including a binary
+	// 64-bit literal, generated symbol, whitespace and delimiters.
+	maxTail = 8 << 20
+	// Keep room for multiline diagnostics without buffering an endless log.
+	maxStderr = 64 << 10
+)
+
+func readBounded(r io.Reader, field string, limit int) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if len(data) > limit {
+		return "", fmt.Errorf("%s exceeds %d bytes", field, limit)
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", field, err)
+	}
+	return string(data), nil
+}
+
+func readLine(out *bufio.Reader, field string) (string, error) {
+	line, err := out.ReadSlice('\n')
+	if err == bufio.ErrBufferFull {
+		return "", fmt.Errorf("%s exceeds %d bytes including newline", field, out.Size())
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", field, err)
+	}
+	return string(line), nil
 }
 
 var (
@@ -121,18 +181,18 @@ func (r *Result) exchange(ctx context.Context, in io.WriteCloser, out *bufio.Rea
 	if _, err := fmt.Fprintf(in, "(get-info :version)\n(set-logic QF_BV)\n%s\n(check-sat)\n", formula); err != nil {
 		return err
 	}
-	line, err := out.ReadString('\n')
+	line, err := readLine(out, "version")
 	if err != nil {
-		return fmt.Errorf("version: %w", err)
+		return err
 	}
 	m := versionLine.FindStringSubmatch(strings.Trim(line, " \t\r\n"))
 	if m == nil {
 		return fmt.Errorf("invalid version: %q", line)
 	}
 	r.Version = m[1]
-	line, err = out.ReadString('\n')
+	line, err = readLine(out, "status")
 	if err != nil {
-		return fmt.Errorf("status: %w", err)
+		return err
 	}
 	r.Status = Status(strings.Trim(line, " \t\r\n"))
 	switch r.Status {
@@ -152,11 +212,11 @@ func (r *Result) exchange(ctx context.Context, in io.WriteCloser, out *bufio.Rea
 	if err = in.Close(); err != nil {
 		return err
 	}
-	data, err := io.ReadAll(out)
+	data, err := readBounded(out, "response tail", maxTail)
 	if err != nil {
 		return err
 	}
-	tail := strings.Trim(string(data), " \t\r\n")
+	tail := strings.Trim(data, " \t\r\n")
 	if r.Status == Unknown {
 		m := reasonLine.FindStringSubmatch(tail)
 		if m == nil || strings.TrimSpace(m[1]) == "" {
