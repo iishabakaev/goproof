@@ -195,9 +195,21 @@ func (r *Result) query(ctx context.Context, solve Solve, q Query) (solver.Result
 	}
 }
 
+const pathLimit = 128
+
+// PathLimitError counts syntactic paths, including unreachable ones.
+type PathLimitError struct {
+	Limit, Attempted int
+}
+
+func (e *PathLimitError) Error() string {
+	return fmt.Sprintf("path limit %d, attempted %d", e.Limit, e.Attempted)
+}
+
 func (r Result) stop(err error) Result {
 	r.Status, r.Reason = Error, err
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	var limit *PathLimitError
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.As(err, &limit) {
 		r.Status = Unknown
 	}
 	return r
@@ -212,6 +224,12 @@ func encodePaths(ctx context.Context, f targets.Function, e *formula.Encoder, wa
 	var exits []exit
 	var guards []string
 	err := walk(ctx, f, func(p paths.Path) error {
+		if len(exits) >= pathLimit {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return &PathLimitError{Limit: pathLimit, Attempted: len(exits) + 1}
+		}
 		g, err := guard(ctx, e, p)
 		if err != nil {
 			return err
