@@ -24,7 +24,7 @@ class BundleTest(unittest.TestCase):
         root = Path(work.name).resolve()
         self.project = root / "example"
         self.project.mkdir()
-        (self.project / "go.mod").write_text("module example.org/quota\n\ngo 1.26.0\n")
+        (self.project / "go.mod").write_text("module example.org/quota\n\ngo 1.26.0\n", encoding="utf-8")
         self.source = self.project / "allocate.go"
         shutil.copyfile("examples/allocate/allocate.go", self.source)
         self.temp = root / "temp dir"
@@ -34,7 +34,7 @@ class BundleTest(unittest.TestCase):
         self.cli = self.bin / ("goproof.exe" if os.name == "nt" else "goproof")
         shutil.copy(self.binary, self.cli)
         self.module_name = self.binary.stem.replace("goproof-", "goproof-go-", 1)
-        goroot = subprocess.check_output(["go", "env", "GOROOT"], text=True).strip()
+        goroot = subprocess.check_output(["go", "env", "GOROOT"], encoding="utf-8").strip()
         self.env = dict(
             os.environ, GOENV="off", GOWORK="off", GOFLAGS="", CGO_ENABLED="0",
             GOROOT=goroot, GOTOOLCHAIN="local", GOPROXY="off",
@@ -45,7 +45,7 @@ class BundleTest(unittest.TestCase):
     def invoke(self, *args, binary=None, code=0, temp=None):
         tmp = str(temp or self.temp)
         result = subprocess.run(
-            [binary or self.cli, *args], cwd=self.project, capture_output=True, text=True, timeout=90,
+            [binary or self.cli, *args], cwd=self.project, capture_output=True, encoding="utf-8", timeout=90,
             env=dict(self.env, TMPDIR=tmp, TMP=tmp, TEMP=tmp),
         )
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
@@ -57,7 +57,8 @@ class BundleTest(unittest.TestCase):
         decoy = self.bin / ("z3.exe" if os.name == "nt" else "z3")
         decoy.write_bytes(b"invalid executable")
         decoy.chmod(0o700)
-        self.source.write_text(self.source.read_text().replace("return used\n", "return used + amount\n"))
+        original = self.source.read_text(encoding="utf-8")
+        self.source.write_text(original.replace("return used\n", "return used + amount\n"), encoding="utf-8")
         return decoy
 
     def test_analysis(self):
@@ -136,7 +137,7 @@ class BundleTest(unittest.TestCase):
         self.assertIn("bundled Z3 5.4.1", self.invoke("-version", temp=missing).stdout)
         self.assertIn("-z3-license", self.invoke("-h", temp=missing).stdout)
         self.assertEqual(self.invoke("-z3-license", temp=missing).stdout,
-                         Path("internal/solver/Z3-LICENSE.txt").read_text())
+                         Path("internal/solver/Z3-LICENSE.txt").read_text(encoding="utf-8"))
         self.invoke("-z3-license", ".", code=3)
         result = self.invoke(".", code=3, temp=missing)
         self.assertIn("prepare bundled Z3", result.stderr)
