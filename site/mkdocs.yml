@@ -19,6 +19,10 @@ extra:
       label: Contracts
       title: Write Go contracts with requires and ensures | GoProof
       description: Specify preconditions and postconditions in Go comments. Learn which expressions GoProof supports and how int overflow differs on 32-bit and 64-bit targets.
+    guide/examples.md:
+      label: Examples
+      title: Eleven Go contract examples with counterexamples | GoProof
+      description: Work through eleven Go examples, from access rules and integer overflow to booking seats for a group. Check a loop invariant and replay failures in Go tests.
     guide/cli.md:
       label: CLI
       title: GoProof CLI reference – Flags, exit codes and JSON reports

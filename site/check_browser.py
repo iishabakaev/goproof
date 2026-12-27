@@ -7,6 +7,7 @@ from playwright.sync_api import sync_playwright
 
 BASE = "http://127.0.0.1:18765/goproof/"
 START = "guide/quickstart/"
+EXAMPLES = "guide/examples/"
 PLUGIN = "guide/golangci-lint/"
 
 
@@ -56,19 +57,24 @@ with sync_playwright() as playwright:
     page.close()
     for width in (320, 360, 768, 1280):
         page = browser.new_page(viewport={"width": width, "height": 800})
-        for path in ("guide/", START, "guide/contracts/", "guide/cli/", "guide/library/", PLUGIN, ""):
+        for path in ("guide/", START, "guide/contracts/", EXAMPLES, "guide/cli/", "guide/library/", PLUGIN, ""):
             assert page.goto(BASE + path).status == 200
             assert page.url == BASE + path
             count = check_page(page, width)
-            assert page.locator(".sections a").evaluate_all(
-                "links => links.length === 6 && links.every(a => a.offsetTop === links[0].offsetTop)"
-            )
+            rows = page.locator(".sections a").evaluate_all("links => links.map(a => a.offsetTop)")
+            if width <= 360:
+                assert rows == [rows[0]] * 4 + [rows[-1]] * 3 and rows[0] < rows[-1], rows
+            else:
+                assert rows == [rows[0]] * 7, rows
+            if path == EXAMPLES:
+                assert count == 0
+                assert page.locator("article pre code.language-go").count() == 17
             assert page.reload().status == 200
             assert page.url == BASE + path
             assert check_page(page, width) == count
             print(width, path or "home", "scrollable pre", count)
-        navigate(page, width, 10, START, "home")
-        navigate(page, width, 8, PLUGIN, "quickstart")
+        navigate(page, width, 11, START, "home")
+        navigate(page, width, 9, PLUGIN, "quickstart")
         navigate(page, width, 2, "", "plugin")
 
         assert page.locator(".output .bug").is_visible()
@@ -83,6 +89,17 @@ with sync_playwright() as playwright:
         page.keyboard.press("ArrowLeft")
         assert page.locator(".source .bug").is_visible()
         assert page.locator(".output .bug").is_visible()
+
+        page.goto(BASE + "guide/")
+        navigate(page, width, 6, EXAMPLES, "guide")
+        for label, anchor in (("Apply quotas and roll back", "10-batch-sizing"),
+                              ("Verify a group booking", "11-group-booking")):
+            page.get_by_role("link", name=label).click()
+            page.wait_for_url(BASE + EXAMPLES + "#" + anchor, timeout=5000)
+            assert page.locator(f'h2[id="{anchor}"]').evaluate(
+                "el => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }"
+            )
+            page.screenshot(path=output / f"{width}-{anchor}.png")
 
         page.goto(BASE + "guide/cli/")
         if page.locator("details.toc").is_visible():

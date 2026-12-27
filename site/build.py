@@ -7,7 +7,7 @@ from markdown.extensions import Extension
 from markdown.treeprocessors import Treeprocessor
 from mkdocs.exceptions import PluginError
 
-REQUIRED = ("guide/quickstart.md", "guide/contracts.md", "guide/cli.md")
+REQUIRED = ("guide/quickstart.md", "guide/contracts.md", "guide/examples.md", "guide/cli.md")
 PAGES = ("index.md", "guide/README.md", *REQUIRED, "guide/library.md", "guide/golangci-lint.md")
 ASSETS = {"site.css", "mark.svg", "preview.png"}
 

@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 PLUGIN_DEMO = "examples/golangci-lint/README.md"
+WORKSHOP = "docs/guide/examples.md"
 
 # Independent of the markers. Keep commands exclusively in Markdown.
 PAGES = {
@@ -38,6 +39,21 @@ PAGES = {
         "prepare-width": "ok",
         "overflow32": "overflow32",
         "same-input64": "proven4-64",
+    },
+    WORKSHOP: {
+        "install": "ok",
+        "prepare-workshop": "ok",
+        "rules": "workshop",
+        "break-overlap": "ok",
+        "empty-slot": "empty-slot",
+        "replay-slot": "slot-failure",
+        "restore-rules": "workshop",
+        "span386": "workshop",
+        "span64": "workshop",
+        "prepare-seats": "ok",
+        "group-size": "group-size",
+        "group-tickets": "group-tickets",
+        "group-tests": "group-tests",
     },
     "docs/guide/cli.md": {
         "install": "ok",
@@ -72,6 +88,8 @@ PAGES = {
     },
 }
 EXITS = {
+    "empty-slot": 1,
+    "slot-failure": 1,
     "api-empty": 1,
     "lost-goal": 1,
     "violation": 1,
@@ -255,8 +273,72 @@ def check_snapshots(root, kind):
             raise ValueError(f"{path}: expected {expected}, actual {actual}")
 
 
+def workshop_snippets(*, booking=False):
+    rules, seats = Path(WORKSHOP).read_text().split("## 11. Group booking\n")
+    return re.findall(r"^```go\n(.*?)^```$", seats if booking else rules, re.M | re.S)
+
+
+def prepare_workshop(root):
+    """Paste the guide's Go blocks into the reader's scratch module."""
+    snippets = workshop_snippets()
+    functions = [s for s in snippets if s.startswith("//proof:")]
+    test, = [s for s in snippets if not s.startswith("//proof:")]
+    with (root / "rules.go").open("a") as source:
+        source.write("\n".join(functions))
+    (root / "rules_test.go").write_text(test)
+    example = Path("examples/workshop")
+    if (root / "rules.go").read_bytes() != (example / "rules.go").read_bytes():
+        raise ValueError(f"{WORKSHOP}: functions differ from examples/workshop/rules.go")
+    require((example / "rules_test.go").read_text(), test[test.index("func TestOverlap"):])
+
+
 def check_output(root, name, kind, output):
-    if name == "restore":
+    if name == "prepare-workshop":
+        prepare_workshop(root)
+    elif name == "prepare-seats":
+        size, *_ = workshop_snippets(booking=True)
+        (root / "seats/seats.go").write_text(size)
+    elif kind in ("group-size", "group-tickets"):
+        size_only = kind == "group-size"
+        count = 1 if size_only else 2
+        require(output, "package example.org/workshop/seats\n",
+                f"summary: Proven functions={count} open=0 incomplete=false")
+        if (output.count(": Proven seats.Size ensures ") != 3 or
+                output.count(": Proven seats.Ticket ensures ") != (0 if size_only else 5)):
+            raise ValueError("unexpected group booking goals")
+        if size_only:
+            _, ticket, test, *_ = workshop_snippets(booking=True)
+            source = root / "seats/seats.go"
+            with source.open("a") as out:
+                out.write("\n" + ticket)
+            example = Path("examples/workshop/seats")
+            if source.read_bytes() != (example / "seats.go").read_bytes():
+                raise ValueError(f"{WORKSHOP}: booking code differs from {example}/seats.go")
+            require((example / "seats_test.go").read_text(), test)
+            (root / "seats/seats_test.go").write_text(test)
+    elif kind == "group-tests":
+        require(output, "--- PASS: TestTicket (", "--- PASS: TestEmpty (")
+    elif kind == "workshop":
+        require(output, "package example.org/workshop\n",
+                "summary: Proven functions=10 open=0 incomplete=false")
+        if output.count(": Proven workshop.") != 37:
+            raise ValueError("expected 37 proven workshop goals")
+        if name == "restore-rules":
+            if not re.search(r"^ok\s+example\.org/workshop\s+[0-9.]+s$", output, re.M):
+                raise ValueError("missing successful overlap test")
+            if (root / "rules.go").read_bytes() != Path("examples/workshop/rules.go").read_bytes():
+                raise ValueError("workshop source was not restored")
+        elif name == "span386":
+            require(output, "GOOS=linux GOARCH=386 int=32 cgo=false")
+        elif name == "span64":
+            require(output, "GOOS=linux GOARCH=amd64 int=64 cgo=false")
+    elif kind == "empty-slot":
+        require(output, "Violated workshop.Overlap ensures ok == (a < b && c < d && a < d && c < b)",
+                "a=1 b=5 c=3 d=3\n    a == b: false\n    ok=true\n",
+                "summary: Violated functions=10 open=0 incomplete=false")
+    elif kind == "slot-failure":
+        require(output, "--- FAIL: TestOverlap ", "Overlap(1, 5, 3, 3) = true, want false")
+    elif name == "restore":
         if (root / "demo/allocate.go").read_bytes() != (
             Path.cwd() / "examples/allocate/allocate.go"
         ).read_bytes():
