@@ -5,6 +5,7 @@ The end-to-end tests use the same tools and network as check_guide.py.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 import check_guide as guide
+from build_bundle import WHEELS
 
 QUICK = "docs/guide/quickstart.md"
 CLI = "docs/guide/cli.md"
@@ -75,7 +77,7 @@ exit 99
         )
         self.run_checker(
             0,
-            "examples run: 55",
+            "examples run: 68",
             "rules expected=0/workshop actual=0/workshop",
             "empty-slot expected=1/empty-slot actual=1/empty-slot",
             "replay-slot expected=1/slot-failure actual=1/slot-failure",
@@ -85,9 +87,18 @@ exit 99
             "group-size expected=0/group-size actual=0/group-size",
             "group-tickets expected=0/group-tickets actual=0/group-tickets",
             "group-tests expected=0/group-tests actual=0/group-tests",
+            "audio-tests expected=0/audio-tests actual=0/audio-tests",
+            "audio386 expected=0/audio actual=0/audio",
+            "audio64 expected=0/audio actual=0/audio",
+            "audio-order expected=1/audio-order actual=1/audio-order",
+            "replay-order expected=1/order-test actual=1/order-test",
+            "restore-audio expected=0/audio actual=0/audio",
+            "price expected=2/unsupported-call actual=2/unsupported-call",
             "install expected=0/ok actual=0/ok",
             "embed expected=0/api-proven actual=0/api-proven",
             "empty-selection expected=1/api-empty actual=1/api-empty",
+            "quota-test expected=0/quota-test actual=0/quota-test",
+            "read-witnesses expected=0/read-witnesses actual=0/read-witnesses",
             "baseline expected=0/base-json actual=0/base-json",
             "candidate expected=0/head-json actual=0/head-json",
             "compare386 expected=1/lost-goal actual=1/lost-goal",
@@ -97,6 +108,26 @@ exit 99
             "fixed expected=0/proven4 actual=0/proven4",
             "lint-broken expected=1/lint-violations actual=1/lint-violations",
         )
+
+    def test_release_links(self):
+        # prepare_release.py takes the section headed by the tag. Older
+        # sections keep their original commands and download references.
+        changelog = Path("CHANGELOG.md").read_text()
+        version, notes = changelog.split("\n## ", 2)[1].split("\n", 1)
+        self.assertRegex(version, r"^v\d+\.\d+\.\d+$")
+        module = "github.com/iishabakaev/goproof"
+        self.assertIn(f"go install {module}/cmd/goproof@{version}", notes)
+        self.assertIn(f"go get {module}@{version}", Path("README.md").read_text())
+        self.assertIn(f"go install {module}/cmd/goproof@{version}", Path(guide.WORKSHOP).read_text())
+        base = f"https://{module}/releases/"
+        pages = [Path("README.md"), *Path("docs/guide").glob("*.md")]
+        links = [url for page in pages for url in re.findall(r"\]\(([^)]+)\)", page.read_text())
+                 if url.startswith(base)]
+        assets = {"SHA256SUMS", "NOTICES.txt", "custom-gcl-source.zip"}
+        assets.update("goproof-" + host + (".exe" if host.startswith("windows-") else "")
+                      for host in WHEELS)
+        self.assertEqual(set(links), {base + "tag/" + version} |
+                         {f"{base}download/{version}/{name}" for name in assets})
 
     def test_missing_comparison(self):
         page = self.root / CLI
@@ -231,6 +262,10 @@ summary: Proven functions=1 open=0 incomplete=false
             ),
             ("regression", "test-failure", "FAIL build failed"),
             ("mixed", "mixed-pass", "PASS [no tests to run]"),
+            ("audio-order", "audio-order", "summary: Violated functions=3 open=0 incomplete=false"),
+            ("replay-order", "order-test", "FAIL build failed"),
+            ("read-witnesses", "read-witnesses", "Violated\nreturn 0 :0:0\n"),
+            ("quota-test", "quota-test", "PASS [no tests to run]"),
             ("timeout", "timeout4", "summary: NoTargets"),
             ("missing-z3", "missing-z3", "summary: Error functions=1 open=0 incomplete=true"),
         ):
@@ -447,6 +482,41 @@ class WorkshopTests(unittest.TestCase):
                         self.assertEqual(pinned.splitlines()[20 + i], "//proof:ensures " + goal["expr"])
                         witness, = goal["witnesses"]
                         self.check_ticket_witness(witness, k, result)
+
+    def test_audio_plan(self):
+        example = Path("examples/audioplan")
+        self.source = self.root / "plan.go"
+        source = (example / "plan.go").read_text()
+        shutil.copy(example / "plan_test.go", self.root)
+        self.assertEqual("\n".join(guide.go_blocks(guide.AUDIO)), source)
+        self.run_go_tests(source, 0)
+        read = "\ts := out[0]\n"
+        guard = "\tif len(out) != 1 {"
+        early = source.replace(read, "").replace(guard, read + guard)
+        panic = self.run_go_tests(early, 1)
+        self.assertIn("--- FAIL: TestMatches ", panic)
+        self.assertIn("index out of range [0] with length 0", panic)
+        for arch in ("386", "amd64"):
+            with self.subTest(arch=arch):
+                functions = self.verify(arch, source, "Proven")
+                self.assertEqual([(fn["name"], len(fn["requires"]), len(fn["goals"])) for fn in functions],
+                                 [("padding", 1, 2), ("BuildPlan", 0, 8), ("Matches", 0, 2)])
+                padding, build, matches = self.verify(arch, early, "Violated")
+                self.assertEqual((padding["status"], build["status"]), ("Proven", "Proven"))
+                safety, equality = matches["goals"]
+                self.assertEqual((safety["kind"], safety["expr"]), ("safe", ""))
+                self.assertNotIn("kind", equality)
+                for line, goal in enumerate((safety, equality), 62):
+                    self.assertEqual(goal["status"], "Violated")
+                    self.assertEqual(goal["pos"], {"file": "plan.go", "line": line, "byte": 1})
+                    witness, = goal["witnesses"]
+                    self.assertEqual(witness["failure"], {
+                        "kind": "indexOutOfRange", "phase": "body", "index": "0", "length": "0",
+                        "pos": {"file": "plan.go", "line": 65, "byte": 10},
+                    })
+                    self.assertEqual(witness["branches"], [])
+                    self.assertNotIn("result", witness)
+                    self.assertNotIn("returnPos", witness)
 
     def check_ticket_witness(self, witness, k, result):
         elements = [] if result is None else [{"name": "0", "value": [

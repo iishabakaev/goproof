@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright
 BASE = "http://127.0.0.1:18765/goproof/"
 START = "guide/quickstart/"
 EXAMPLES = "guide/examples/"
+AUDIO = "guide/audioplan/"
 PLUGIN = "guide/golangci-lint/"
 
 
@@ -57,24 +58,27 @@ with sync_playwright() as playwright:
     page.close()
     for width in (320, 360, 768, 1280):
         page = browser.new_page(viewport={"width": width, "height": 800})
-        for path in ("guide/", START, "guide/contracts/", EXAMPLES, "guide/cli/", "guide/library/", PLUGIN, ""):
+        for path in ("guide/", START, "guide/contracts/", EXAMPLES, AUDIO, "guide/cli/", "guide/library/", PLUGIN, ""):
             assert page.goto(BASE + path).status == 200
             assert page.url == BASE + path
             count = check_page(page, width)
             rows = page.locator(".sections a").evaluate_all("links => links.map(a => a.offsetTop)")
             if width <= 360:
-                assert rows == [rows[0]] * 4 + [rows[-1]] * 3 and rows[0] < rows[-1], rows
+                assert rows == [rows[0]] * 4 + [rows[-1]] * 4 and rows[0] < rows[-1], rows
             else:
-                assert rows == [rows[0]] * 7, rows
+                assert rows == [rows[0]] * 8, rows
             if path == EXAMPLES:
                 assert count == 0
                 assert page.locator("article pre code.language-go").count() == 17
+            if path == AUDIO:
+                assert count == 0
+                assert page.locator("article pre code.language-go").count() == 4
             assert page.reload().status == 200
             assert page.url == BASE + path
             assert check_page(page, width) == count
             print(width, path or "home", "scrollable pre", count)
-        navigate(page, width, 11, START, "home")
-        navigate(page, width, 9, PLUGIN, "quickstart")
+        navigate(page, width, 12, START, "home")
+        navigate(page, width, 10, PLUGIN, "quickstart")
         navigate(page, width, 2, "", "plugin")
 
         assert page.locator(".output .bug").is_visible()
@@ -100,6 +104,10 @@ with sync_playwright() as playwright:
                 "el => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }"
             )
             page.screenshot(path=output / f"{width}-{anchor}.png")
+
+        page.goto(BASE + EXAMPLES)
+        navigate(page, width, 7, AUDIO, "examples")
+        assert page.get_by_role("heading", name="Verify an AudioPlan").is_visible()
 
         page.goto(BASE + "guide/cli/")
         if page.locator("details.toc").is_visible():

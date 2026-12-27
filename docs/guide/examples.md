@@ -1,9 +1,9 @@
 # Eleven Go contract examples
 
 Pick a rule and predict which promise a small edit will break.
-Examples 1–10 work with GoProof v1.0.0 and share a
-[scratch package](#run-a-case). The final exercise has its own setup
-and uses features planned for v1.1.0.
+GoProof v1.1.0 proves 45 goals across these eleven examples. The first
+ten share a [scratch package](#run-a-case) and also work with v1.0.0.
+The [group booking](#11-group-booking) uses a separate package.
 
 - **First contracts** · [Clamp a percentage](#1-percentages) ·
   [Count free seats](#2-seats) · [Control editing](#3-edit-access)
@@ -464,13 +464,11 @@ three seats free, a group of three gets seats 798, 799 and 800. What
 should happen if someone asks for the **fourth** ticket? There is no
 fourth ticket, but the booking still stands and no seats remain.
 
-**Version.** This exercise needs structs, calls with multiple results,
-slice indexing and a loop. GoProof v1.0.0 cannot verify it. Support is
-planned for v1.1.0. Until then, use a
-[working copy](../../CONTRIBUTING.md#test-a-working-copy) that includes
-this exercise. With Go 1.26+ and Z3 on `PATH`, run
-`go install ./cmd/goproof` at the repository root. Make sure that
-binary comes first on `PATH`.
+**Version.** Use [GoProof v1.1.0](quickstart.md#single-file-cli-with-z3).
+With Go 1.26+ and Z3 on `PATH`, you can pin the CLI with
+`go install github.com/iishabakaev/goproof/cmd/goproof@v1.1.0`.
+Check `goproof -version`. GoProof v1.0.0 rejects the field and index
+expressions in these contracts (`Invalid`, exit 3).
 
 Use the [scratch module](#run-a-case) from the earlier exercises, or
 run `go mod init example.org/workshop` in an empty directory outside
@@ -662,3 +660,7 @@ the read. Move the call back below the guard.
 Remove the extra precondition and restore the [original function](../../examples/workshop/seats/seats.go).
 Check for eight proven goals again. The [full Go tests](../../examples/workshop/seats/seats_test.go)
 also exercise refusals, both ends of the hall and a negative index.
+
+For a longer example, [verify an AudioPlan](audioplan.md). It uses the
+same length guard to check one stream and separates the verified
+decisions from the code that runs an external process.

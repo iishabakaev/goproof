@@ -9,8 +9,8 @@ title: Home
 # Verify Go contracts on *every return path*
 
 Write a contract in `//proof:` comments. GoProof checks every allowed
-input without running your code. If a promise fails, it shows the
-inputs, branch and return value.
+input without running your code. See which inputs lead to a wrong
+result or an unsafe access.
 
 <p class="requirements">Already have Go 1.26+ and Z3 on <code>PATH</code>?</p>
 
@@ -108,20 +108,21 @@ including an exact fit such as `Allocate(8, 10, 2) = 10`.
 
 ## What does a proof cover?
 
-A Go test checks the calls you write. GoProof uses static analysis to
-check each `ensures` condition for every input allowed by `requires` on
-the selected build. If the solver times out, the goal stays
+A Go test checks the calls you write. For every input allowed by
+`requires`, GoProof checks that the function returns safely and each
+`ensures` condition holds. Use `//proof:safe` alone to check safety.
+If the solver times out, an unresolved goal stays
 [`Unknown`](guide/cli.md#open-goals-and-incomplete-reports).
 
-GoProof supports ordinary functions with named `int` or `bool` inputs and
-one named result of either type. Use comparisons, Boolean logic, addition,
-subtraction, `if`/`else` and explicit returns. Calls, loops, assignments
-and shared state are outside this subset.
+In v1.1.0 you can check structs, strings, assignments, multiple named
+results and calls to proven helpers in the same package. The
+[group booking example](guide/examples.md#11-group-booking) combines a
+guarded slice read with a loop that fills a fresh `[]int`.
 
 GoProof accounts for
 [target-width overflow](guide/contracts.md#overflow-on-two-targets) in Go
-and uses exact arithmetic in contracts. It cannot tell whether callers
-meet the preconditions or whether the contract captures your intent.
+and uses exact arithmetic in contracts. Check callers outside the
+verified code separately and review what each contract promises.
 
 </section>
 <section markdown="1">
@@ -132,10 +133,12 @@ meet the preconditions or whether the contract captures your intent.
   Choose a target, set a timeout and interpret exit codes.
 - [Write a contract](guide/contracts.md)
   Check a function in your own Go package.
+- [Verify an AudioPlan](guide/audioplan.md)
+  Catch an out-of-order operation before running the encoder.
 - [Use the Go library](guide/library.md)
   Embed Z3 in a test or build tool and require a proof.
 - [Read a counterexample](guide/cli.md#find-the-cause-of-a-result)
-  Trace a failed postcondition back to the return that broke it.
+  Find the return or unsafe access that broke a promise.
 - [Add the golangci-lint plugin](guide/golangci-lint.md)
   Run a custom linter with GoProof and Z3 included.
 - [Compare two JSON reports](guide/cli.md#compare-proof-scope)

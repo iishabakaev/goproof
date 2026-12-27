@@ -6,13 +6,14 @@
 GoProof is a static verifier for a subset of Go. Write a contract in
 `//proof:` comments and check it with the [Go library](docs/guide/library.md),
 the CLI or the [golangci-lint plugin](docs/guide/golangci-lint.md).
-GoProof uses Z3 to check every return path for all allowed inputs on the
-selected target. If it finds a violation, it shows the input, branch
-decisions and return value that broke the contract.
+GoProof uses Z3 to check every allowed input on the selected target.
+For a confirmed violation it shows the input, branch decisions and
+either the offending result or the operation that failed.
 
 [Install](#install-the-cli) ·
 [Go API](#use-as-a-go-library) ·
 [Quickstart](docs/guide/quickstart.md) ·
+[AudioPlan](docs/guide/audioplan.md) ·
 [CLI reference](docs/guide/cli.md) ·
 [Documentation site](https://iishabakaev.github.io/goproof/) ·
 [Changelog](CHANGELOG.md) ·
@@ -23,7 +24,7 @@ decisions and return value that broke the contract.
 Both builds need Go 1.26 or later to load your packages.
 
 **Without a separate Z3 installation**, use the
-[single-file bundle](https://github.com/iishabakaev/goproof/releases/tag/v1.0.0)
+[single-file bundle](https://github.com/iishabakaev/goproof/releases/tag/v1.1.0)
 for [your platform](docs/guide/quickstart.md#single-file-cli-with-z3).
 It includes Z3 5.4.1 and works offline with locally available Go
 dependencies. Try the [Allocate example](examples/allocate/README.md) or run
@@ -109,6 +110,11 @@ The return at `14:3` breaks the condition at `8:1`. This excerpt uses
 shortened paths. The [quickstart](docs/guide/quickstart.md#4-replay-one-failure)
 shows how to reproduce this exact input in a Go test.
 
+For a function with two results, try [AudioPlan](docs/guide/audioplan.md).
+Check that a plan measures samples after resampling and before padding.
+Then swap two operations and use the counterexample to find the faulty
+assignment. The [example](examples/audioplan/plan.go) needs no encoder.
+
 ## Build and check Allocate
 
 With either build available as `goproof` on `PATH`, try the example
@@ -138,7 +144,8 @@ copy of the example. For unpublished changes, see
 The [Go API](docs/guide/library.md) works without the CLI.
 Use the [Go module with Z3](docs/guide/library.md#build-z3-into-your-application)
 to ship a single application binary. The same calls work with external
-Z3 through `go get github.com/iishabakaev/goproof@v1.0.0`.
+Z3 through `go get github.com/iishabakaev/goproof@v1.1.0`.
+If you use the report types, see [upgrading from v1.0.0](docs/guide/library.md#upgrading-from-v100).
 
 ```go
 doc, err := goproof.Check(ctx, goproof.Config{}, "./...")
@@ -157,20 +164,21 @@ report is available. Always check the proof result.
 
 ## What a proof covers
 
-- Each `requires` limits the inputs. Each `ensures` defines a goal.
-  GoProof checks that the preconditions can hold together. Callers remain
-  responsible for meeting them.
-- GoProof supports named `int` and `bool` parameters, one named result,
-  arithmetic with `+` and `-`, comparisons, Boolean logic, branches and
-  explicit returns. Calls, loops and assignments are outside the
-  [supported subset](docs/guide/contracts.md#expressions-and-go-bodies).
+- Each `requires` limits the inputs. Each `ensures` requires a safe return
+  and a true postcondition. Use `//proof:safe` on its own to check for
+  failures such as reading an empty slice without specifying a result.
+- In v1.1.0 the [supported subset](docs/guide/contracts.md#expressions-and-go-bodies)
+  includes strings, defined types, structs, multiple named results,
+  assignments, pointer and slice reads, and some local `[]int` fills.
+  GoProof checks preconditions at supported direct calls to proven
+  helpers in the same package. Other callers must enforce them separately.
 - Go code uses the target's 32- or 64-bit `int`. Contract arithmetic is
   exact. [Changing the guard](docs/guide/contracts.md#overflow-on-two-targets)
   to `used+amount > limit` can introduce an overflow before the comparison.
 - A successful analysis requires at least one goal and every goal proven.
   Unannotated functions are `Skipped`. Removing a goal can still leave a
-  successful run, so review the [proof scope](docs/guide/cli.md#compare-proof-scope)
-  when changing contracts.
+  successful run, so review the [proof scope](docs/guide/cli.md#compare-proof-scope).
+  When JSON lacks a type or constant definition, review it in the source.
 
 ## User guide
 
@@ -180,6 +188,7 @@ Browse the [full guide](docs/guide/README.md) or jump to a task.
 | --- | --- |
 | Check a function in your own package | [Write a contract](docs/guide/contracts.md) |
 | Practice access rules, quotas and group booking | [Eleven worked examples](docs/guide/examples.md) |
+| Separate planning from encoder I/O | [Verify an AudioPlan](docs/guide/audioplan.md) |
 | Embed the verifier in a Go application | [Go API and examples](docs/guide/library.md) |
 | Reproduce a failure and test the fix | [Break and fix Allocate](docs/guide/quickstart.md#3-break-the-rejection-branch) |
 | Check multiple targets or diagnose a failed run | [CLI flags and exit codes](docs/guide/cli.md) |

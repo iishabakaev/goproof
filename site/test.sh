@@ -27,6 +27,9 @@ build
 grep -Fq 'href="guide/quickstart/">Run your first check' "$home"
 grep -Fq 'href="guide/cli/">CLI reference' "$home"
 grep -Fq 'href="guide/examples/">Examples' "$home"
+grep -Fq 'href="guide/audioplan/">AudioPlan' "$home"
+grep -Fq 'href="audioplan/">Verify an AudioPlan' "$out/guide/index.html"
+grep -Fq 'href="https://github.com/iishabakaev/goproof/blob/main/examples/audioplan/plan.go"' "$out/guide/audioplan/index.html"
 grep -Fq 'href="examples/#10-batch-sizing"' "$out/guide/index.html"
 grep -Fq 'href="examples/#11-group-booking"' "$out/guide/index.html"
 grep -Fq 'href="../examples/">Eleven Go contract examples →' "$out/guide/contracts/index.html"
@@ -45,7 +48,7 @@ grep -Fq 'result=13' "$home"
 grep -Fq 'Proven · exit 0' "$home"
 grep -Fq 'content="https://iishabakaev.github.io/goproof/preview.png"' "$home"
 grep -Fq '<loc>https://iishabakaev.github.io/goproof/</loc>' "$out/sitemap.xml"
-for page in quickstart contracts examples cli library; do
+for page in quickstart contracts examples audioplan cli library; do
     grep -Fq 'class="brand" href="../.."' "$out/guide/$page/index.html"
     grep -Fq "rel=\"canonical\" href=\"https://iishabakaev.github.io/goproof/guide/$page/\"" "$out/guide/$page/index.html"
 done
@@ -56,8 +59,8 @@ echo PRIVATE-DRAFT > docs/private/control.md
 echo PRIVATE-DRAFT > docs/guide/draft.md
 echo PRIVATE-DRAFT > docs/guide/private.txt
 build
-test "$(find "$out" -type f | wc -l)" -eq 9
-test "$(grep -c '<loc>' "$out/sitemap.xml")" -eq 4
+test "$(find "$out" -type f | wc -l)" -eq 10
+test "$(grep -c '<loc>' "$out/sitemap.xml")" -eq 5
 if grep -F '<loc>https://iishabakaev.github.io/goproof/</loc>' "$out/sitemap.xml"; then exit 1; fi
 if grep -rF -e PRIVATE-DRAFT -e "$PWD" "$out"; then exit 1; fi
 grep -Fq 'href="guide/quickstart/"' "$out/index.html"
@@ -88,7 +91,8 @@ build
 grep -Fq 'class="brand" href="../.."' "$cli"
 grep -Fq 'href="../../#home"' "$cli"
 grep -Fq 'href="guide/cli/">CLI</a>' "$out/index.html"
-grep -Fq 'href="../cli/">New title →</a>' "$out/guide/examples/index.html"
+grep -Fq 'href="../audioplan/">Verify an AudioPlan →</a>' "$out/guide/examples/index.html"
+grep -Fq 'href="../cli/">New title →</a>' "$out/guide/audioplan/index.html"
 
 mv site/theme/site.css saved.css
 reject 'Unexpected or missing output:'
@@ -101,6 +105,9 @@ rm docs/index.md
 mv docs/guide/examples.md saved.md
 reject 'Missing required page: guide/examples.md'
 mv saved.md docs/guide/examples.md
+mv docs/guide/audioplan.md saved.md
+reject 'Missing required page: guide/audioplan.md'
+mv saved.md docs/guide/audioplan.md
 rm docs/guide/quickstart.md
 reject 'Missing required page: guide/quickstart.md'
 echo 'Site checks passed'

@@ -6,7 +6,7 @@ extra:
     index.md:
       label: GoProof
       title: GoProof – Formal verification of Go contracts with Z3
-      description: "Check Go functions against contracts in //proof: comments. Prove postconditions or get a counterexample with inputs, branch decisions and the return value."
+      description: "Check Go functions against contracts in //proof: comments. Prove safe returns and postconditions or trace an unsafe operation or wrong result to its inputs."
     guide/README.md:
       label: Guide
       title: GoProof user guide – From Go contracts to CI
@@ -17,12 +17,16 @@ extra:
       description: Choose the single-file CLI with Z3 or use go install. Verify four postconditions, break a return statement and replay the failure in a Go test.
     guide/contracts.md:
       label: Contracts
-      title: Write Go contracts with requires and ensures | GoProof
-      description: Specify preconditions and postconditions in Go comments. Learn which expressions GoProof supports and how int overflow differs on 32-bit and 64-bit targets.
+      title: Write Go contracts with requires, ensures and safe | GoProof
+      description: Specify safe returns and postconditions. Check direct calls and slice operations, and see how int overflow differs on 32-bit and 64-bit targets.
     guide/examples.md:
       label: Examples
       title: Eleven Go contract examples with counterexamples | GoProof
       description: Work through eleven Go examples, from access rules and integer overflow to booking seats for a group. Check a loop invariant and replay failures in Go tests.
+    guide/audioplan.md:
+      label: AudioPlan
+      title: Verify an audio plan in Go without running FFmpeg | GoProof
+      description: Use Go contracts to check an audio profile, prove when to remap channels and measure samples, and catch an unsafe output stream read.
     guide/cli.md:
       label: CLI
       title: GoProof CLI reference – Flags, exit codes and JSON reports

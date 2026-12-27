@@ -11,7 +11,7 @@ an existing Z3 installation.
 
 Use `custom-gcl-<os>-<arch>` (`.exe` on Windows) for the machine running
 the linter. It contains golangci-lint v2.16.0, GoProof and Z3 5.4.1.
-Download it from [GoProof v1.0.0](https://github.com/iishabakaev/goproof/releases/tag/v1.0.0).
+Download it from [GoProof v1.1.0](https://github.com/iishabakaev/goproof/releases/tag/v1.1.0).
 The linter has the same [host requirements](quickstart.md#single-file-cli-with-z3)
 as the CLI.
 
@@ -29,7 +29,7 @@ On Windows x86-64, run `.\custom-gcl-windows-amd64.exe run ./...`.
 With the binary ready, you can skip `.custom-gcl.yml`, the build step
 and installing Z3. Your project's `go.mod` stays unchanged.
 
-The [custom linter sources](https://github.com/iishabakaev/goproof/releases/download/v1.0.0/custom-gcl-source.zip)
+The [custom linter sources](https://github.com/iishabakaev/goproof/releases/download/v1.1.0/custom-gcl-source.zip)
 include the modified golangci-lint code, vendored dependencies, licenses
 and rebuild instructions in `BUILD.md`. Use the matching Go module ZIP
 from the same release to supply GoProof and Z3.
@@ -58,7 +58,7 @@ plugins:
     import: github.com/iishabakaev/goproof/plugin
 ```
 
-For reproducible builds, replace `latest` with a published tag or the
+For reproducible builds, replace `latest` with `v1.1.0` or the
 exact version printed by
 `go list -m -f '{{.Version}}' github.com/iishabakaev/goproof@latest`.
 
@@ -109,8 +109,9 @@ The binary already contains GoProof. Copy just the run settings from
 from that module's root. The project needs no GoProof dependency.
 
 Expect exit 0 for a clean run. If a promise fails, a `Violated` issue
-identifies the contract, the return statement and a concrete input. A
-`//line` directive can affect the location printed by the driver. Look in
+identifies the contract, a concrete input and the return or failing
+operation. A `//line` directive can affect the location printed by the
+driver. Look in
 the message for the physical file, line and column. The
 [plugin walkthrough](../../examples/golangci-lint/README.md#check-another-module)
 shows two failed promises at the same return.
@@ -154,6 +155,12 @@ different file selection. Ordinary generated Go files remain in scope.
 Direct invocations skip these safeguards. For other package patterns or
 build settings, repeat the preflight with the same selection as the driver.
 
+GoProof excludes `_test.go` files. When the driver supplies a test
+variant of a package, the analyzer type-checks the ordinary files
+separately. A declaration confined to a test cannot change a constant
+in a checked function. Failure to recover the non-test package produces
+an error. A clean lint run alone cannot confirm coverage.
+
 The plugin runs inside the linter and reuses one Z3 process for all
 queries in a function. Within one linter process, all packages share
 a limit of eight concurrent checks or `GOMAXPROCS`, whichever is lower.
@@ -163,7 +170,9 @@ cache can bypass the analyzer entirely.
 
 Within one process, an analyzer can reuse up to 1,024 fully proven results.
 Reuse requires matching parameter and result declarations, body, contract
-directives and target `int` width. Each pass still validates the current
+directives and target `int` width. It excludes helpers' callers, functions
+with reference inputs or results, local allocations and dependencies on
+package constants or types. Each pass still validates the current
 sources and type information. Violations always need a fresh check.
 Starting a new linter process discards this in-memory cache. The linter's
 own package cache is separate.
@@ -195,3 +204,7 @@ positions below refer to the original [Allocate example](../../examples/allocate
   `uniq-by-line: false`, `max-issues-per-linter: 0` and `max-same-issues: 0`
   to avoid suppressing findings. A limit of one per linter hides the
   violation at `11:1` in the broken example.
+- **Test-only packages.** With `run.tests: false`, a directory containing
+  only `_test.go` files can give `incomplete typed package in analysis pass`
+  (lint exit 3). Run `./custom-gcl run --tests=true ./...` to load the
+  test variants. GoProof still checks only the ordinary files.

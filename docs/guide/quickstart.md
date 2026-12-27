@@ -16,18 +16,18 @@ executable to another machine with the same OS and architecture. No
 Python, installer or separate Z3 package is needed.
 
 Download the file for the machine running GoProof, even when checking
-code for a different target. [GoProof v1.0.0](https://github.com/iishabakaev/goproof/releases/tag/v1.0.0)
-includes [SHA256SUMS](https://github.com/iishabakaev/goproof/releases/download/v1.0.0/SHA256SUMS)
-and [license notices](https://github.com/iishabakaev/goproof/releases/download/v1.0.0/NOTICES.txt).
+code for a different target. [GoProof v1.1.0](https://github.com/iishabakaev/goproof/releases/tag/v1.1.0)
+includes [SHA256SUMS](https://github.com/iishabakaev/goproof/releases/download/v1.1.0/SHA256SUMS)
+and [license notices](https://github.com/iishabakaev/goproof/releases/download/v1.1.0/NOTICES.txt).
 
 | Host | File |
 | --- | --- |
-| macOS 13+ on Apple Silicon | [`goproof-darwin-arm64`](https://github.com/iishabakaev/goproof/releases/download/v1.0.0/goproof-darwin-arm64) |
-| macOS 13+ on Intel | [`goproof-darwin-amd64`](https://github.com/iishabakaev/goproof/releases/download/v1.0.0/goproof-darwin-amd64) |
-| Linux x86-64 | [`goproof-linux-amd64`](https://github.com/iishabakaev/goproof/releases/download/v1.0.0/goproof-linux-amd64) |
-| Linux ARM64 | [`goproof-linux-arm64`](https://github.com/iishabakaev/goproof/releases/download/v1.0.0/goproof-linux-arm64) |
-| Windows x86-64 | [`goproof-windows-amd64.exe`](https://github.com/iishabakaev/goproof/releases/download/v1.0.0/goproof-windows-amd64.exe) |
-| Windows ARM64 | [`goproof-windows-arm64.exe`](https://github.com/iishabakaev/goproof/releases/download/v1.0.0/goproof-windows-arm64.exe) |
+| macOS 13+ on Apple Silicon | [`goproof-darwin-arm64`](https://github.com/iishabakaev/goproof/releases/download/v1.1.0/goproof-darwin-arm64) |
+| macOS 13+ on Intel | [`goproof-darwin-amd64`](https://github.com/iishabakaev/goproof/releases/download/v1.1.0/goproof-darwin-amd64) |
+| Linux x86-64 | [`goproof-linux-amd64`](https://github.com/iishabakaev/goproof/releases/download/v1.1.0/goproof-linux-amd64) |
+| Linux ARM64 | [`goproof-linux-arm64`](https://github.com/iishabakaev/goproof/releases/download/v1.1.0/goproof-linux-arm64) |
+| Windows x86-64 | [`goproof-windows-amd64.exe`](https://github.com/iishabakaev/goproof/releases/download/v1.1.0/goproof-windows-amd64.exe) |
+| Windows ARM64 | [`goproof-windows-arm64.exe`](https://github.com/iishabakaev/goproof/releases/download/v1.1.0/goproof-windows-arm64.exe) |
 
 For the same six hosts, the Go module archive and custom golangci-lint
 binary each include their own solver. See the [bundle overview](../../CONTRIBUTING.md#build-bundles-with-z3)
@@ -252,5 +252,6 @@ step 2. All four goals should be `Proven` again, with `open=0 incomplete=false`
 and **exit 0**. Leaving the equalities in place would prove the fix for
 only one input.
 
-Next, [write a contract in your own package](contracts.md) or
-[check the same code on two targets](cli.md#select-packages-and-a-target).
+Next, [write a contract in your own package](contracts.md),
+[try eleven exercises](examples.md) or [verify an AudioPlan](audioplan.md)
+on two targets.

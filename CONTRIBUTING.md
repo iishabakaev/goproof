@@ -31,6 +31,7 @@ it. For plugin issues, include the linter version and relevant settings.
 | Area | Where to start |
 | --- | --- |
 | Public Go API and report types | [goproof.go](goproof.go), [report](report), [example](examples/check/main.go) |
+| Worked examples | [Contract exercises](docs/guide/examples.md), [AudioPlan](docs/guide/audioplan.md) |
 | Shared CLI and library checks | [internal/check](internal/check) |
 | CLI options, reports and exit codes | [cmd/goproof](cmd/goproof), [internal/report](internal/report) |
 | Selecting packages and functions | [loader](internal/loader), [targets](internal/targets) |
@@ -48,7 +49,15 @@ replacing your installed CLI, run the local source directly.
 ```sh
 go run ./cmd/goproof ./examples/allocate
 go run ./examples/check ./examples/allocate
+go test ./examples/audioplan ./examples/workshop/...
+go run ./cmd/goproof ./examples/audioplan ./examples/workshop/...
 ```
+
+Expect 4 goals for Allocate, 12 for AudioPlan and 45 for the workshop.
+The [guide checks](#edit-the-docs) also run the deliberately broken
+versions in temporary directories. Review package constants and type
+definitions in the source when [offline comparison](docs/guide/cli.md#which-reports-can-be-compared)
+cannot reconstruct them.
 
 To try the working copy in other projects, install it with
 `go install ./cmd/goproof`. Repeat the versioned installation above to
@@ -185,7 +194,7 @@ pass while [checking different properties](docs/guide/cli.md#compare-proof-scope
 ## Prepare a release
 
 1. Review the public API, CLI behavior and JSON schema. Record the version
-   under a heading such as `## v1.0.0` in the [changelog](CHANGELOG.md).
+   under a heading such as `## v1.1.0` in the [changelog](CHANGELOG.md).
    The release body comes from that section. Update the download links
    and document breaking changes and migrations.
 2. Verify a clean checkout with the checks above. Test the

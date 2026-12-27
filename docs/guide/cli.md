@@ -25,9 +25,10 @@ external Z3, use
 Use the installed binary for CI and the examples below so you can read
 the [exit codes](#exit-codes) directly.
 
-The `-json`, `-compare` and `-version` options are available from
-[v1.0.0](https://github.com/iishabakaev/goproof/releases/tag/v1.0.0).
-Check which flags your binary supports. To try a change before release,
+This guide covers [v1.1.0](https://github.com/iishabakaev/goproof/releases/tag/v1.1.0).
+Run `goproof -version` to identify your build. For an older installation,
+check the [report changes](../guide/library.md#upgrading-from-v100).
+To try a change before release,
 see [testing a working copy](../../CONTRIBUTING.md#test-a-working-copy).
 
 ```sh
@@ -79,10 +80,11 @@ Imports supply type information. Only selected packages contribute goals.
 * Both builds find `go` on `PATH`. The bundle uses its own Z3 even if
   `PATH` contains another solver. The smaller build finds `z3` on `PATH`.
   Both run Z3 with `-in -smt2` and check up to eight functions in parallel, limited
-  by `GOMAXPROCS`. Functions with matching parameter and result declarations,
-  bodies and contracts can share a successful proof within a run even when
-  their names differ. Each keeps its own source locations. No proofs are saved
-  between CLI runs.
+  by `GOMAXPROCS`. Self-contained functions with matching parameter and
+  result declarations, bodies and contracts can share a successful proof
+  within a run. Reuse excludes calls to helpers, dependencies on package
+  constants or types, reference inputs or results, and local allocations.
+  No proofs are saved between CLI runs.
 
 ### Check two targets
 
@@ -127,35 +129,40 @@ summary: Proven functions=1 open=0 incomplete=false
 
 Start at the final `summary`. The `functions` count includes skipped
 functions. For each function, look for its status and `open` count.
-Find `(open)` on individual `ensures` lines to locate unresolved goals.
+Find `(open)` on individual `ensures` or `safe` lines to locate unresolved goals.
 A confirmed violation can coexist with open goals. Check the diagnostics
 and any `stopped` line even if another function succeeded.
 
 | Status | What to do |
 | --- | --- |
 | `Proven` | Review the [scope of the proof](contracts.md#review-the-scope-of-a-proof) against the intended behavior and previous revision. |
-| `Violated` | [Reproduce the input in a Go test](quickstart.md#4-replay-one-failure) and compare the actual return with the contract. |
+| `Violated` | [Reproduce the input in a Go test](quickstart.md#4-replay-one-failure). Inspect the return or the failing operation. |
 | `Unknown` | Look for [unsupported Go](contracts.md#expressions-and-go-bodies), a [timeout](#open-goals-and-incomplete-reports), the [path limit](#path-limit) or an inconclusive solver response. |
 | `Invalid` | Correct the [directive](contracts.md#placement-and-scope), expression or inconsistent preconditions and rerun the whole function. |
 | `Skipped` | Confirm that leaving this function without a contract was intentional. |
 | `NoTargets` | Loading succeeded without any goals. Check patterns, build tags, selected files and directive spelling. |
 | `Error` | Fix loading or typing errors, check solver availability and protocol diagnostics, or report a tool failure with the build header and reproducer. |
 
-For a violation, the goal line names the promise. The witness starts at
-the failing `return` and points back to the condition. Positions are
-physical `file:line:byte-column`, both numbers starting at one. Read
-the inputs in signature order, branch decisions and actual result.
-GoProof rechecks the witness against the source without executing the
-package. Different inputs can expose the same defect. See the
+For a violation, the goal line names the promise. The witness shows
+the inputs in signature order and the branch decisions. Look for the
+`return` and its results, or the failing operation if the body panicked.
+Positions are physical `file:line:byte-column`, both numbers starting at
+one. GoProof rechecks the witness against the source without executing
+the package. Different inputs can expose the same defect. See the
 [32-bit overflow example](contracts.md#overflow-on-two-targets).
 
 ### Unsupported signatures and calls
 
-When the directives parse but the signature is unsupported, GoProof
-skips type checking the contract. It also points to the first call
-through a selector that Go identifies as a method or package function,
-even in unreachable code. To see both diagnostics, create a `demo`
-directory in the example module and save this as `demo/price.go`.
+GoProof supports a type defined on `int`, but a method call is outside
+the [supported subset](contracts.md#direct-calls). In the
+[example module](#check-two-targets), create a directory for this case.
+
+<!-- # check prepare-price exit=0 expect=ok -->
+```sh
+mkdir demo
+```
+
+Save this as `demo/price.go`. Keep the tab before `return`.
 
 ```go
 package demo
@@ -170,11 +177,19 @@ func Cheaper(x, y Amount) (ok bool) {
 }
 ```
 
-Run `goproof ./demo`. The first `Unknown` diagnostic for `Cheaper` points
-to `Amount` at `price.go:8:19`. The second points to `Less` at
-`price.go:9:11`. With `goproof -json ./demo`, both appear in the
-function's `diagnostics` array. The single goal stays open and both
-commands exit 2.
+<!-- # check price exit=2 expect=unsupported-call -->
+```sh
+goproof -json ./demo
+```
+
+Expect exit 2. The `diagnostics` array for `Cheaper` contains one entry
+at `price.go:9:9`, the start of `x.Less(y)`. Its one goal at `7:1`
+is `Unknown`. The unannotated method is `Skipped`. Replace the call with
+`x < y` to prove the goal.
+
+With an unsupported signature, GoProof still parses the directives
+but skips type checking them. In that case it can also flag the first
+method or package function called by selector, even in unreachable code.
 
 ### Open goals and incomplete reports
 
@@ -276,6 +291,31 @@ runs out of time. It cannot raise the path limit. Simplify the branching
 and check the contract again. The path count does not bound recursion
 depth, formula length or the number of goals. It gives no memory guarantee.
 
+### Other limits
+
+These are separate from the timeout. Reaching a limit can leave goals
+`Unknown` even if no counterexample appears.
+
+- A function's type layout can expand to 4,096 nodes, depth 64 and
+  1 MiB of field paths in total. A root check allows 32 nested calls
+  and 1,024 call expansions, including repeated calls. A separate
+  65,536-unit budget counts each expanded helper path, its steps and
+  its input and result components.
+- Read expansion is limited to 1,024 accesses, 8,192 observed scalar
+  components and 262,144 pairwise equalities per query. Slice lengths
+  are symbolic. A feasible input and a confirmed counterexample must
+  fit each backing array in the target address space. For example,
+  `len(s) == 2147483647` for `s []int` can leave a check `Unknown` on
+  386 even though the length itself fits in `int`.
+- For a [local allocation](contracts.md#local-slices-and-loops), GoProof
+  must establish a conservative limit of 2,147,483,647 bytes per slice
+  (536,870,911 `int` elements on 386 or 268,435,455 on amd64).
+  Exceeding it leaves the check open. A confirmed negative length
+  gives `Violated`. Actual memory availability is outside the proof.
+- Replaying a candidate counterexample allows 1,048,576 loop iterations
+  in total. This limit applies to replay. Proving a supported fill uses
+  induction and can cover longer loops.
+
 ## JSON reports
 
 Save a report with `goproof -json ./examples/allocate > allocate.json`.
@@ -288,14 +328,36 @@ Help and argument errors are outside the format. A write failure exits 3.
 | Overall result and unresolved goals | `status`, `incomplete`, `counts.open` and `counts.byStatus` |
 | How much code was checked | `counts.annotated`, `counts.skipped`, `counts.goals` and `packages[].files` |
 | Tool versions and target | `goproof`, `build` and `solver` |
-| Preconditions and postconditions | Each entry in `packages[].functions` has `requires` and `goals` arrays. |
-| A counterexample | Under the failed goal, each entry in `witnesses` has `inputs`, `branches`, `returnPos` and `result`. |
+| Preconditions and goals | Each entry in `packages[].functions` has `requires` and `goals` arrays. A `safe` goal has `"kind":"safe"` and empty `expr`. An `ensures` goal omits `kind`. |
+| A counterexample | Read `inputs`, `branches` and any `failure` under `goals[].witnesses[]`. A normal return has `returnPos` and `result`. |
 
-Integer witness values are decimal strings to preserve all bits. Boolean
-values are JSON Booleans. Check `diagnostics` at the report, package,
-function and goal levels. Protect reports because diagnostics and
-`build.goFlags` can expose local paths. See the [complete example](../../internal/report/testdata/proven.json)
-and [field definitions](../../internal/report/schema.go).
+Check `diagnostics` at the report, package, function and goal levels.
+Protect reports because diagnostics and `build.goFlags` can expose local
+paths. See the [Allocate report](../../internal/report/testdata/proven.json),
+[field definitions](../../report/report.go) and [Go reader](../guide/library.md#read-a-counterexample).
+
+### Results and failures
+
+One result uses `signature.result` and a single value in the witness.
+Two or more use `signature.results` and an array in `witness.result`,
+both in declaration order. Use the signature to distinguish several
+results from one struct.
+
+- Integers are signed decimal strings. Booleans are JSON Booleans.
+  Strings are quoted Go literals. After JSON decoding, apply
+  `strconv.Unquote` to recover the original bytes, including invalid UTF-8.
+- A struct is an array of `name` and `value` pairs in field order,
+  recursively. A nil reference is `{"nil":true}`. A non-nil pointer has
+  `pointee`. A non-nil slice has decimal `length` and sparse `elements`
+  in increasing index order. Each element's `name` is its decimal index.
+  Fill unobserved elements with zero values for replay.
+- `failure.phase` is `body` for a panic before return. Both `returnPos`
+  and `result` are absent. An unsafe access in a postcondition has
+  phase `ensures` and retains the actual return and result. An ordinary
+  false postcondition has no `failure`.
+- Read `failure.pos` for the operation. Its `kind` is `nilDereference`,
+  `indexOutOfRange` or `negativeLength`. When present, `index`, `length`
+  and zero-based loop `iteration` are decimal strings.
 
 ## Compare proof scope
 
@@ -387,10 +449,11 @@ matching row. Require 0 for each target in CI.
 | 0 | `scope unchanged` on stdout. |
 
 Scope includes packages, selected filenames and annotated functions
-by package path and name, with their file, signature and separate
-`requires` and `ensures` lists. Comparison ignores directive order,
+by package path and name, with their file, signature (including result
+order), `requires`, `ensures` and `safe`. Comparison ignores directive order,
 spacing between tokens, line shifts and checkout roots. It counts
-duplicates and keeps parentheses and operand order. Even equivalent
+duplicates and keeps parentheses, operand order and spaces inside
+string literals. Even equivalent
 rewrites can differ. Adding a skipped function to an existing file or
 changing only a body can leave scope unchanged.
 
@@ -398,3 +461,31 @@ Comparison is syntactic. It cannot judge logical strength, establish
 equivalence of implementations or authenticate JSON. A forged report
 can omit goals and adjust counts consistently. See
 [Review the scope of a proof](contracts.md#review-the-scope-of-a-proof).
+
+### Which reports can be compared?
+
+Keep the original `-json` files from the same CLI for both revisions.
+Offline comparison can reconstruct signatures using `int`, `bool` and
+`string`, slices of those scalars and pointers to those values or slices.
+A complete `Proven` report can still fail comparison with **exit 3**,
+even when compared with itself.
+
+- JSON v1 lacks definitions of named types such as `Codec` or `Request`
+  and values of package constants used in directives. Such constants
+  set `externalConstants`, even when declared in the same file.
+  In this repository, `Group` in [seats](examples.md#11-group-booking)
+  prevents comparison of that package, the whole workshop and `./...`.
+- For a contract without external constants, `builtinBooleans: true`
+  confirms that a free `true` or `false` refers to a predeclared constant.
+  A parameter or result of that name is bound by the signature.
+  A v1.0.0 report using a free Boolean constant lacks this confirmation.
+  Recheck both revisions with the same v1.1.0 CLI. Adding the flag by
+  hand cannot recover the binding.
+- The reader rejects damaged input, including unpaired UTF-16 surrogate
+  escapes, duplicate keys and unknown fields. Re-encoding JSON with an
+  older client can also lose information.
+
+Keep the full proof run. Generate separate reports for comparable
+packages and review the remaining contracts, types and constants in
+the source. Never discard fields to force a match or treat exit 3 as
+an unchanged scope.

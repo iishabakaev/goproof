@@ -17,6 +17,9 @@ from zipfile import ZipFile
 
 PLUGIN_DEMO = "examples/golangci-lint/README.md"
 WORKSHOP = "docs/guide/examples.md"
+AUDIO = "docs/guide/audioplan.md"
+CLI = "docs/guide/cli.md"
+LIBRARY = "docs/guide/library.md"
 
 # Independent of the markers. Keep commands exclusively in Markdown.
 PAGES = {
@@ -55,12 +58,24 @@ PAGES = {
         "group-tickets": "group-tickets",
         "group-tests": "group-tests",
     },
-    "docs/guide/cli.md": {
+    AUDIO: {
+        "install": "ok",
+        "prepare-audio": "ok",
+        "audio-tests": "audio-tests",
+        "audio386": "audio",
+        "audio64": "audio",
+        "audio-order": "audio-order",
+        "replay-order": "order-test",
+        "restore-audio": "audio",
+    },
+    CLI: {
         "install": "ok",
         "help": "help",
         "prepare-cli": "ok",
         "linux386": "proven4-32",
         "linuxamd64": "proven4-64",
+        "prepare-price": "ok",
+        "price": "unsupported-call",
         "timeout": "timeout4",
         "mixed": "mixed-pass",
         "no-targets": "no-targets",
@@ -70,9 +85,12 @@ PAGES = {
         "compare386": "lost-goal",
         "compareamd64": "lost-goal",
     },
-    "docs/guide/library.md": {
+    LIBRARY: {
         "embed": "api-proven",
         "empty-selection": "api-empty",
+        "quota-test": "quota-test",
+        "prepare-reader": "ok",
+        "read-witnesses": "read-witnesses",
     },
     PLUGIN_DEMO: {
         "build-plugin": "lint-version",
@@ -88,6 +106,9 @@ PAGES = {
     },
 }
 EXITS = {
+    "audio-order": 1,
+    "order-test": 1,
+    "unsupported-call": 2,
     "empty-slot": 1,
     "slot-failure": 1,
     "api-empty": 1,
@@ -292,8 +313,93 @@ def prepare_workshop(root):
     require((example / "rules_test.go").read_text(), test[test.index("func TestOverlap"):])
 
 
+def go_blocks(page):
+    return re.findall(r"^```go\n(.*?)^```$", Path(page).read_text(), re.M | re.S)
+
+
+def check_audio(root, name, output):
+    if name == "prepare-audio":
+        source = "\n".join(go_blocks(AUDIO)).encode()
+        if source != Path("examples/audioplan/plan.go").read_bytes() or source != (root / "plan.go").read_bytes():
+            raise ValueError(f"{AUDIO}: source differs from the example")
+        return
+    if name == "audio-tests":
+        require(output, "--- PASS: TestPlan (", "--- PASS: TestReject (", "--- PASS: TestMatches (")
+        return
+    if name == "replay-order":
+        require(output, "--- FAIL: TestPlan ", "EAC3 plan =", "Opus plan =",
+                "Second:measure Third:resample", "Second:resample Third:measure")
+        return
+    if name in ("audio386", "audio64"):
+        target = "386 int=32" if name == "audio386" else "amd64 int=64"
+        require(output, f"GOOS=linux GOARCH={target} cgo=false")
+    if name == "restore-audio":
+        if (root / "plan.go").read_bytes() != Path("examples/audioplan/plan.go").read_bytes():
+            raise ValueError("plan.go was not restored")
+        if not re.search(r"^ok\s+example\.org/audioplan\s+[0-9.]+s$", output, re.M):
+            raise ValueError("missing successful audio tests")
+    broken = name == "audio-order"
+    status = "Violated" if broken else "Proven"
+    require(output, "package example.org/audioplan\n",
+            f"summary: {status} functions=3 open=0 incomplete=false",
+            "plan.go:30:1: audioplan.padding requires codec == Opus || codec == EAC3",
+            "plan.go:62:1: Proven audioplan.Matches safe")
+    if broken:
+        require(output, 'plan.go:43:1: Violated audioplan.BuildPlan ensures !ok || '
+                '(plan.Second == "resample" && plan.Third == "measure")',
+                "plan.go:59:2: Violated audioplan.BuildPlan\n",
+                'Second: "measure", Third: "resample"', "} ok=true")
+    for fn, n in (("padding", 2), ("BuildPlan", 7 if broken else 8), ("Matches", 1)):
+        if output.count(f": Proven audioplan.{fn} ensures ") != n:
+            raise ValueError(f"expected {n} proven postconditions for {fn}")
+
+
+def check_price(output):
+    doc = json.loads(output)
+    package, = doc["packages"]
+    method, fn = package["functions"]
+    diagnostic, = fn["diagnostics"]
+    goal, = fn["goals"]
+    if (doc["status"] != "Unknown" or doc["incomplete"] or doc["counts"]["open"] != 1
+            or (method["name"], method["status"]) != ("Less", "Skipped")
+            or (fn["name"], fn["status"], goal["status"]) != ("Cheaper", "Unknown", "Unknown")
+            or diagnostic["pos"] != {"file": "price.go", "line": 9, "byte": 9}
+            or goal["pos"] != {"file": "price.go", "line": 7, "byte": 1}):
+        raise ValueError("expected one open goal and a method call diagnostic at price.go:9:9")
+
+
+def check_reader(output):
+    lines = [line for line in output.splitlines() if not line.startswith("inputs ")]
+    if lines != [
+        "Violated",
+        "Value safe probe.go:3:1",
+        "body nilDereference probe.go:4:37",
+        "Positive ok == (s[0] > 0) probe.go:6:1",
+        "ensures indexOutOfRange probe.go:6:25",
+        "return false probe.go:8:2",
+        "One r == 1 probe.go:11:1",
+        "return 0 probe.go:12:22",
+    ] or output.count(" branches []\n") != 3:
+        raise ValueError("unexpected failure phases, positions or returns from the Go reader")
+
+
 def check_output(root, name, kind, output):
-    if name == "prepare-workshop":
+    if name in PAGES[AUDIO] and name != "install":
+        check_audio(root, name, output)
+    elif name == "prepare-price":
+        price, = go_blocks(CLI)
+        (root / "demo/price.go").write_text(price)
+    elif kind == "unsupported-call":
+        check_price(output)
+    elif name == "prepare-reader":
+        _, _, probe, reader = go_blocks(LIBRARY)
+        (root / "consumer/probe/probe.go").write_text(probe)
+        (root / "consumer/reader/main.go").write_text(reader)
+    elif kind == "read-witnesses":
+        check_reader(output)
+    elif kind == "quota-test":
+        require(output, "--- PASS: TestQuota (")
+    elif name == "prepare-workshop":
         prepare_workshop(root)
     elif name == "prepare-seats":
         size, *_ = workshop_snippets(booking=True)
@@ -357,6 +463,8 @@ def check_output(root, name, kind, output):
         counts = doc.get("counts", {})
         if (doc.get("status"), counts.get("goals"), counts.get("skipped")) != ("NoTargets", 0, 1):
             raise ValueError("expected one skipped function and no proof goals")
+        quota, *_ = go_blocks(LIBRARY)
+        (root / "consumer/main_test.go").write_text(quota)
     elif kind in ("base-json", "head-json"):
         check_snapshots(root, kind)
     elif kind == "lost-goal":

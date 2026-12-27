@@ -1,5 +1,64 @@
 # Changelog
 
+## v1.1.0
+
+GoProof now checks functions that return several values, call other
+verified functions and read or fill slices. Try the
+[eleven contract exercises](docs/guide/examples.md) or
+[verify an AudioPlan](docs/guide/audioplan.md) and see what happens
+when two operations run in the wrong order.
+
+### Install
+
+Use Go 1.26 or later. With `z3` on `PATH`, run these commands in a
+module with contracts.
+
+```sh
+go install github.com/iishabakaev/goproof/cmd/goproof@v1.1.0
+goproof ./...
+```
+
+For Z3 5.4.1 included, choose the [CLI](docs/guide/quickstart.md#single-file-cli-with-z3),
+[Go module archive](docs/guide/library.md#build-z3-into-your-application)
+or [custom golangci-lint v2.16.0](docs/guide/golangci-lint.md#run-the-bundled-linter)
+for the host running the tool. Use `SHA256SUMS` to check downloads.
+
+### What changed
+
+- Write [contracts](docs/guide/contracts.md#expressions-and-go-bodies)
+  over strings, defined types, direct struct fields and scalar constants.
+  Use locals, assignments and multiple named results. Directives see
+  parameter values at entry, even after reassignment.
+- Call proven helpers in the same package. GoProof checks their
+  preconditions where the calls execute. An unproven call leaves the
+  caller's goals open.
+- Check nil dereferences, slice lengths and indices. Use `//proof:safe`
+  without a postcondition to check safe return. Every `ensures` also
+  requires a safe return.
+- Write to a fresh local `[]int` and prove a [full fill loop](docs/guide/contracts.md#local-slices-and-loops)
+  by induction. Shared writes, arbitrary loops, methods and external
+  effects remain outside the supported subset.
+- The analyzer checks non-test files separately when the driver supplies
+  test declarations. Offline report comparison rejects unpaired UTF-16
+  surrogates and unconfirmed Boolean constant bindings.
+
+### Upgrading from v1.0.0
+
+- Switch positional Go literals to keyed fields for `report.Function`,
+  `report.Signature`, `report.Goal` and `report.Witness`. Existing
+  positional literals can fail to compile. See the [Go API migration
+  guide](docs/guide/library.md#upgrading-from-v100).
+- [JSON v1](docs/guide/cli.md#json-reports) adds `externalConstants`,
+  `builtinBooleans`, `signature.results`, goal `kind` and witness `failure`.
+  Update strict readers. A single result keeps `signature.result`.
+  Multiple values use signature order. A body panic omits `returnPos`
+  and `result`.
+- Keep original JSON from the same CLI for both revisions. Older reports
+  with free `true` or `false` can lack binding information. Regenerate
+  them from source. [Comparison](docs/guide/cli.md#which-reports-can-be-compared)
+  exits 3 when dependencies cannot be reconstructed, even for identical
+  reports. Review named types and package constants in the source.
+
 ## v1.0.0
 
 GoProof checks `//proof:` contracts on Go functions. It verifies each

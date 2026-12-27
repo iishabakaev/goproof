@@ -41,14 +41,17 @@ would overflow, leaving a negative result.
 For each supported function in the [selected build](cli.md#select-packages-and-a-target),
 GoProof checks three things.
 
-1. **Are the preconditions consistent?** At least one input must satisfy
-   all `requires` lines together. Contradictory preconditions are `Invalid`.
-2. **Does every allowed input reach a return?** GoProof enumerates the
-   paths through the function and checks that they cover all allowed inputs.
-3. **Can a return break a promise?** For each `ensures` line, GoProof
-   asks Z3 for a violating input on each path. It checks a counterexample
-   against the source before reporting `Violated`. A goal is `Proven`
-   only when GoProof rules out a violation on every path.
+1. **Can the function be called?** At least one feasible input must
+   satisfy all `requires` lines together. Contradictory preconditions
+   are `Invalid`.
+2. **Does every allowed input reach a normal return?** GoProof checks
+   path coverage, the preconditions of helpers and the safety of
+   operations such as indexing. A confirmed panic breaks every goal
+   of that function, including `//proof:safe`.
+3. **Does the result meet each promise?** Every `ensures` must be
+   safe to evaluate and true on every return path. GoProof checks
+   counterexamples against the typed source before reporting `Violated`.
+   It does not execute the package.
 
 If a check runs out of time or exceeds the [path limit](cli.md#path-limit),
 unresolved goals stay `Unknown`.
@@ -58,52 +61,141 @@ unresolved goals stay `Unknown`.
 Put each directive on its own line in the documentation comment directly
 above `func`. A line containing just `//` keeps the group together. An empty
 source line separates it. Use the exact case and prefix shown above, with
-a space or tab after the keyword. Write one Boolean expression on the rest
-of the line, without a trailing comment.
+a space or tab before each expression. Write one Boolean expression per
+`requires` or `ensures` line, without a trailing comment.
 
 Both LF and CRLF line endings are valid. A carriage return (`\r`) anywhere
 else in a directive makes the entire function's contract `Invalid`. GoProof
 reports the byte position of the first such character in the directive.
 
-| Directive | Names in scope | If omitted |
+| Directive | Meaning | Example |
 | --- | --- | --- |
-| `//proof:requires` | Named parameters at entry | All inputs of the declared types are allowed. |
-| `//proof:ensures` | Parameters and the named result (`left` above) | A contract with only preconditions is `Invalid`. |
+| `//proof:requires` | Restrict inputs using parameter values at entry. | `used >= 0` |
+| `//proof:ensures` | Check safe return and a property of the original inputs and named results. | `left + used == limit` |
+| `//proof:safe` | Check safe return alone. Write this directive at most once, without an expression. | `//proof:safe` |
 
-Order does not matter. All preconditions apply to every goal. Parameters
-cannot change in supported bodies. Use the result's actual name from the
-signature. Local and package names are unavailable. Signature names take
-precedence over the Boolean constants `true` and `false`.
+All preconditions apply to every goal. Without `requires`, every input
+of the supported types is in scope. Use at least one `ensures` or `safe`.
+Each adds a separate goal. A repeated `safe`, an argument to `safe` or a
+contract with only preconditions is `Invalid`.
 
-Detached directives, directives inside a body, after code or at the start
-of a block comment, unknown keywords, `// proof:` and `//go:ensures` or
-`//go:requires` are invalid. An unrelated prefix such as `//prof:` can pass
-as plain text. A function without directives is `Skipped`.
+Parameters in **both** kinds of expression always refer to the entry
+values. For example, after `x = 0` in the body, `ensures r == x` still
+compares `r` with the caller's original `x`. Only `ensures` can use results.
+Use the names in the signature. You can also use visible scalar constants,
+including qualified constants from imports in this file. Signature names
+take precedence, even over `true` and `false`. Locals and mutable package
+variables are unavailable in directives.
+
+Detached directives and directives inside a body, after code or at the
+start of a block comment are invalid. So are unknown keywords, `// proof:`,
+`//go:ensures`, `//go:requires` and `//go:safe`. An unrelated prefix like
+`//prof:` can pass as plain text. A function without directives is `Skipped`.
 
 ## Expressions and Go bodies
 
-Use parentheses to group expressions. Integer literals are decimal digits
-without separators or leading zeros except for `0` itself. Boolean
-literals are `true` and `false`. Operators follow Go precedence, highest
-first.
+Use an ordinary function with a body. Give every parameter and result
+a name other than `_`. At least one result is required. Methods, generic
+and variadic functions are outside the subset.
 
-1. Unary `-` negates an integer. `!` inverts a Boolean.
-2. Binary `+` and `-` add and subtract integers.
-3. `<`, `<=`, `>` and `>=` compare integers. `==` and `!=` compare two
-   integers or two Booleans. All comparisons give a Boolean.
-4. `&&` requires both Boolean operands to be true.
-5. `||` requires at least one Boolean operand to be true.
+**Values.** Use `int`, `bool`, `string` and types defined on them, such
+as `type Codec string`. Use named structs in signatures, with direct
+fields that can themselves hold supported values. Embedded fields,
+blank fields, type aliases, recursive types and whole-struct comparisons
+are unsupported. Compare individual fields, as in
+[AudioPlan](audioplan.md#build-the-plan).
 
-Use an ordinary function with a body, named parameters and exactly one
-named result. Use only the built-in types `int` and `bool`. Blank names
-(`_`), aliases, methods, type parameters and variadic arguments are unsupported.
+**Expressions.** Follow Go precedence and use parentheses to group
+expressions. Use decimal integer literals without separators or leading
+zeros except for `0`, Go string literals, `true` and `false`.
 
-The body may contain blocks, nested `if` statements without initializers,
-optional `else` branches and explicit `return expression` statements.
-Use the same literals and operators with input parameters. Reading the
-result variable, accessing external state, declaring locals, assigning,
-looping, calling functions (including `panic`), converting types and using
-`defer` are unsupported, even in unreachable branches.
+- Use `+`, binary and unary `-`, `<`, `<=`, `>` and `>=` on integers.
+  Use `!`, `&&` and `||` on Booleans. Use `==` and `!=` on compatible
+  scalars. Two typed scalar operands in a directive must have identical
+  types. String equality compares bytes. String ordering, concatenation
+  and `len` on a string are unsupported.
+- Read direct fields (`p.Layout`), dereference pointers (`*p`), use
+  `len(s)` on slices and read elements with an integer index (`s[i]`).
+  Compare a pointer or slice with `nil`. You cannot compare addresses.
+  The only call in a directive is the built-in `len` on a slice.
+
+**Bodies.** Use blocks, `if` (including an initializer), `else`, local
+`var` declarations, `:=` and `=`. Assign to variables and direct fields
+of value structs. Struct literals, zero values and copies follow Go
+semantics. Multiple assignment evaluates the operands before writing
+left to right. You can read and assign named results and use a bare
+`return` or return explicit values. Compound assignments, conversions,
+`defer`, `panic`, mutable globals and I/O are unsupported. GoProof checks
+the whole body, including unreachable code.
+
+### Direct calls
+
+Call a helper by name in the same selected package. The helper needs
+its own fully proven contract. GoProof uses the helper's checked body
+to compute its results. It must prove the helper's `requires` at each
+reached call, including calls whose result is discarded.
+
+For example, [`BuildPlan`](audioplan.md#build-the-plan) rejects unknown
+codecs **before** calling `padding`. Moving the call before that guard
+leaves the caller's goals `Unknown`. An unproven precondition at a call
+does not supply a counterexample to the caller's postconditions. A
+missing or unproven helper, recursion, method calls, dynamic calls and
+cross-package calls also prevent proof. A helper that allocates a local
+slice can be checked on its own but cannot be called from checked code.
+
+### Read safety
+
+Use pointers to supported values and slices of scalars or structs
+without pointer or slice fields. Inputs are read-only snapshots. A nil
+slice has length zero. A zero-length slice can also be non-nil.
+Guard the operation you actually perform.
+
+```go
+//proof:requires 0 <= i && i < len(s)
+//proof:safe
+func At(s []int, i int) (v int) {
+	return s[i]
+}
+```
+
+`safe` checks that `At` can return normally on those inputs. It does
+not specify which element to return. Add `//proof:ensures v == s[i]`
+to check that too. A nil dereference or out-of-range index in the
+body can violate both goals. A bad access in an `ensures` expression
+can violate that goal even when the body returned safely.
+
+Inside one expression, `&&` and `||` short-circuit from left to right.
+For example, `len(s) > 0 && s[0] > 0` safely excludes empty slices.
+Reversing the operands makes that precondition `Invalid` if no other
+precondition excludes an empty slice. Separate `requires` lines are
+unordered. An undefined read makes the contract invalid if no other
+line is definitely false on that input.
+
+### Local slices and loops
+
+For writable storage, declare a fresh `dst := make([]int, n)` or
+`var dst = make([]int, n)`. The length is fixed, the elements start at
+zero and even an empty allocation is non-nil. Read and write individual
+elements directly. Keep one owner. Copying, replacing, passing or
+returning that slice, writing through a pointer or input slice,
+reslicing and `append` are unsupported.
+
+The [group booking](examples.md#11-group-booking) shows a full pass.
+Use `for i := range dst` or `for i := 0; i < len(dst); i++` with one
+assignment such as `dst[i] = first + i`. A stable bound `i < n` needs
+a proof that `n == len(dst)`. The value may use the counter, integer
+constants, stable integers and direct fields with `+` and `-`. Calls
+and element reads in the loop body are unsupported.
+
+GoProof checks this pattern by induction. Before iteration `i` the
+prefix below `i` has the specified values and the rest is unchanged.
+The next store extends the prefix by one. The remaining length decreases
+to zero, so the loop finishes. GoProof can also diagnose a shifted
+store at `i+1` or `i-1`. It does not infer general loop invariants.
+
+A negative runtime length can cause a confirmed violation. A length
+above the [allocation limit](cli.md#other-limits) leaves the check
+open. The proof assumes enough memory for supported allocations.
 
 ### Invalid contract or unsupported Go?
 
@@ -187,8 +279,8 @@ Follow [Compare proof scope](cli.md#compare-proof-scope) to see how
 two successful analyses can reveal a missing promise.
 
 A proof covers the stated property, including the effects of overflow.
-It gives no general guarantee against overflow, no check that callers
-meet the preconditions and no conclusion about other builds, unselected
-code or compiled machine code. It relies on Go loading and typing, GoProof's
+It gives no general guarantee against overflow and no conclusion about
+unchecked callers, other builds, unselected code or compiled machine
+code. It relies on Go loading and typing, GoProof's
 model and the solver, without an independent proof certificate. Keep Go
 tests for actual calls and check the promises against the intended behavior.

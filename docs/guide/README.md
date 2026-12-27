@@ -21,6 +21,8 @@ of [`Allocate`](../../examples/allocate/allocate.go) and reproduce a bug in a Go
 - [Try eleven worked examples](examples.md). Start with a percentage,
   [size a batch under a quota](examples.md#10-batch-sizing) or
   [verify a group booking](examples.md#11-group-booking).
+- [Verify an AudioPlan](audioplan.md). Separate the plan from the encoder,
+  prove the order of its steps and check the output stream.
 - [Check the supported syntax](contracts.md#expressions-and-go-bodies)
   before annotating a function.
 - [Choose packages, build tags and a target](cli.md#select-packages-and-a-target).
@@ -30,7 +32,7 @@ of [`Allocate`](../../examples/allocate/allocate.go) and reproduce a bug in a Go
 
 | What you see | Where to look |
 | --- | --- |
-| `Violated` | [Read the input, branch and return value](quickstart.md#4-replay-one-failure) and turn them into a regression test. |
+| `Violated` | Reproduce the [wrong result](quickstart.md#4-replay-one-failure) or [unsafe access](audioplan.md#check-the-output-stream) in a test. |
 | `Unknown` | Check for [unsupported Go](contracts.md#invalid-contract-or-unsupported-go), a [timeout](cli.md#open-goals-and-incomplete-reports) or the [path limit](cli.md#path-limit). |
 | `Invalid` | Check [directive placement and names](contracts.md#placement-and-scope) and whether all preconditions can hold together. |
 | `Skipped` or `NoTargets` | [Check the package selection](cli.md#select-packages-and-a-target) and confirm that the selected functions have contracts. |
@@ -40,6 +42,8 @@ of [`Allocate`](../../examples/allocate/allocate.go) and reproduce a bug in a Go
 ## Automate checks
 
 - [Use GoProof from Go](library.md) and [embed Z3 in the application](library.md#build-z3-into-your-application).
+- [Upgrade report readers from v1.0.0](library.md#upgrading-from-v100) and
+  [check which reports can be compared](cli.md#which-reports-can-be-compared).
 - [Run GoProof inside golangci-lint](golangci-lint.md) with the [bundled linter](golangci-lint.md#run-the-bundled-linter) or an existing Z3.
 - [Require a proof in CI](golangci-lint.md#require-proofs-in-ci) using the
   [analysis exit codes](cli.md#exit-codes).

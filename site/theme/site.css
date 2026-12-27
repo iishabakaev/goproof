@@ -162,8 +162,8 @@ td:first-child:nth-last-child(2) code { white-space: nowrap; }
 
 @media (max-width: 60rem) {
   .wrap { max-width: 44rem; }
-  .top { font-size: .88rem; }
-  .sections { gap: .8rem; }
+  .top { flex-wrap: wrap; padding-top: .65rem; font-size: .88rem; }
+  .sections { order: 1; justify-content: space-between; width: 100%; gap: 0 .45rem; }
   .split, .guide { grid-template-columns: 100%; gap: 2rem; padding-block: 2.5rem; }
   .intro h1 { font-size: clamp(2rem, 8.25vw, 3.5rem); }
   .intro h1 + p { max-width: none; }
@@ -174,11 +174,10 @@ td:first-child:nth-last-child(2) code { white-space: nowrap; }
 }
 @media (max-width: 45rem) {
   body { font-size: 1rem; }
-  .top { flex-wrap: wrap; padding-top: .65rem; }
   .brand { font-size: 1.3rem; }
   .brand img { width: 30px; height: 30px; }
   .github { font-size: .88rem; padding: .25rem .6rem; }
-  .sections { order: 1; justify-content: space-between; flex-wrap: wrap; gap: 0 .6rem; width: 100%; font-size: .87rem; }
+  .sections { font-size: .87rem; }
   .intro a { font-size: .9rem; padding: .7rem .75rem; }
   .intro p:last-child { margin-top: 1.4rem; }
   .file { font-size: .82rem; padding: .65rem .8rem; }
@@ -196,7 +195,5 @@ td:first-child:nth-last-child(2) code { white-space: nowrap; }
 @media (max-width: 32rem) {
   /* Break long directives after the eight-character //proof: prefix. */
   td:first-child:nth-last-child(3) code { display: inline-block; max-width: 8ch; box-sizing: content-box; }
-}
-@media (max-width: 28rem) {
   .sections { display: grid; grid-template-columns: repeat(4, auto); }
 }

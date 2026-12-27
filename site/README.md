@@ -42,7 +42,9 @@ site/.venv/bin/python -m http.server 8765 --bind 127.0.0.1 --directory public
 По ссылке **32-bit overflow example** должен открыться раздел **Overflow on
 two targets** с командами в тёмных блоках. Ссылка **diagnostics and exit
 codes** возвращает к таблице кодов. Ссылки на файлы за пределами сайта,
-например **development build**, ведут на GitHub в ветку `main`.
+например **testing a working copy**, ведут на GitHub в ветку `main`.
+В [руководстве](http://127.0.0.1:8765/goproof/guide/) откройте
+**Verify an AudioPlan** и проверьте переход к **Break the order**.
 
 Префикс задаёт точка монтирования. Чтобы проверить другой путь, добавьте
 к команде сборки `-d "$PWD/public/preview"` и откройте
@@ -59,8 +61,9 @@ codes** возвращает к таблице кодов. Ссылки на ф�
 берёт адреса из того же меню. В карту не попадает перенаправление с главной,
 которое создаётся при отсутствии `docs/index.md`. Дата сборки не используется
 как дата правки страниц.
-Четыре обязательные страницы читаются из [руководства](../docs/guide/),
-включая [практикум](../docs/guide/examples.md).
+Пять обязательных страниц читаются из [руководства](../docs/guide/),
+включая [практикум](../docs/guide/examples.md) и
+[пример AudioPlan](../docs/guide/audioplan.md).
 Источник главной — [docs/index.md](../docs/index.md). Файлы
 `docs/guide/README.md`, `docs/guide/library.md` и `docs/guide/golangci-lint.md` попадают в меню
 автоматически. В Markdown используйте относительные ссылки
@@ -172,7 +175,7 @@ rm -rf "$tmp"
 ## Индексация после публикации
 
 1. Откройте [sitemap.xml](https://iishabakaev.github.io/goproof/sitemap.xml)
-   без авторизации. Все восемь URL должны отвечать кодом 200. Сверьте каждый
+   без авторизации. Все девять URL должны отвечать кодом 200. Сверьте каждый
    адрес с `rel="canonical"` в исходном HTML соответствующей страницы.
 2. В Google Search Console выберите [ресурс с префиксом URL](https://support.google.com/webmasters/answer/34592?hl=ru)
    `https://iishabakaev.github.io/goproof/`. Владелец ресурса может отправить

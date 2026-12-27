@@ -9,9 +9,10 @@ Both builds need the Go toolchain to load packages.
 ## Build Z3 into your application
 
 Download `goproof-go-<os>-<arch>.zip` from
-[GoProof v1.0.0](https://github.com/iishabakaev/goproof/releases/tag/v1.0.0)
+[GoProof v1.1.0](https://github.com/iishabakaev/goproof/releases/tag/v1.1.0)
 for the machine that will **run** your program. Each archive contains
-the GoProof module, examples and a single native Z3 5.4.1.
+the GoProof module, `examples/check`, `examples/allocate` and a single
+native Z3 5.4.1. Use the regular Go module for the full set of examples.
 
 To try it, put the archive in an empty directory outside a Go workspace.
 Run the included example in a POSIX shell.
@@ -61,7 +62,7 @@ goproof ./...
 ### Add the Go dependency
 
 The library works without the CLI. Run these commands in your application
-module. To pin the first stable release, replace `@latest` with `@v1.0.0`.
+module. To pin this version, replace `@latest` with `@v1.1.0`.
 
 ```sh
 go get github.com/iishabakaev/goproof@latest
@@ -141,15 +142,21 @@ func TestQuota(t *testing.T) {
 }
 ```
 
+<!-- # check quota-test exit=0 expect=quota-test -->
+```sh
+(cd consumer && go test -count=1 -v .)
+```
+
 A nil error means you have a report. `doc.Proven()` requires a complete
 run with at least one goal and every goal proven. A failed build, a
 missing solver, an invalid contract or an unsupported function can all
 produce a report. Check `doc.Status` and the diagnostics at run, package,
 function and goal level. See [all outcomes](cli.md#find-the-cause-of-a-result).
 
-Counting goals catches deletions. To detect a changed precondition or a
-replacement goal, save the report with `encoding/json` and
-[compare the proof scope](cli.md#compare-proof-scope).
+Counting goals catches a drop in coverage. To detect a changed
+precondition or a replacement goal, keep the original reports for
+[scope comparison](cli.md#compare-proof-scope) and check the
+[limits of offline comparison](cli.md#which-reports-can-be-compared).
 
 ## Choose a target and timeout
 
@@ -179,34 +186,125 @@ to the library.
 ## Read a counterexample
 
 The [report package](../../report/report.go) defines the types for
-[JSON v1](cli.md#json-reports). After checking `err`, inspect each
-goal's witnesses to print both source locations.
+[JSON v1](cli.md#json-reports). A witness can describe a panic in the
+body, an unsafe operation in a postcondition or a wrong result.
+To see all three, continue in the directory containing `consumer`.
+
+<!-- # check prepare-reader exit=0 expect=ok -->
+```sh
+mkdir consumer/probe consumer/reader
+```
+
+Save these deliberately broken examples in `consumer/probe/probe.go`.
 
 ```go
-for _, pkg := range doc.Packages {
-	for _, fn := range pkg.Functions {
-		for _, goal := range fn.Goals {
-			for _, w := range goal.Witnesses {
-				fmt.Printf("%s.%s: %s:%d:%d violates %q at %s:%d:%d\n",
-					pkg.Path, fn.Name, w.ReturnPos.File, w.ReturnPos.Line,
-					w.ReturnPos.Byte, goal.Expr, goal.Pos.File,
-					goal.Pos.Line, goal.Pos.Byte)
-				fmt.Println(w.Inputs, w.Branches, w.Result)
+package probe
+
+//proof:safe
+func Value(p *int) (r int) { return *p }
+
+//proof:ensures ok == (s[0] > 0)
+func Positive(s []int) (ok bool) {
+	return len(s) > 0 && s[0] > 0
+}
+
+//proof:ensures r == 1
+func One() (r int) { return 0 }
+```
+
+Save this reader as `consumer/reader/main.go`. Use `goal.Kind` to
+identify a safety goal and `w.Failure.Phase` to tell whether the
+function returned. Positions use one-based line and byte columns.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/iishabakaev/goproof"
+	"github.com/iishabakaev/goproof/report"
+)
+
+func at(p report.Position) string {
+	return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.Byte)
+}
+
+func main() {
+	doc, err := goproof.Check(context.Background(), goproof.Config{}, "./probe")
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(doc.Status)
+	for _, pkg := range doc.Packages {
+		for _, fn := range pkg.Functions {
+			for _, goal := range fn.Goals {
+				label := goal.Expr
+				if goal.Kind == "safe" {
+					label = "safe"
+				}
+				for _, w := range goal.Witnesses {
+					fmt.Println(fn.Name, label, at(goal.Pos))
+					fmt.Println("inputs", w.Inputs, "branches", w.Branches)
+					if f := w.Failure; f != nil {
+						fmt.Println(f.Phase, f.Kind, at(f.Pos))
+						if f.Phase == "body" {
+							continue
+						}
+					}
+					fmt.Println("return", w.Result, at(w.ReturnPos))
+				}
 			}
 		}
 	}
 }
 ```
 
-Line and byte columns start at one. Integer inputs and results are signed
-decimal strings, including 64-bit values. Boolean values are Go `bool`s.
-An empty witness list can also mean the verifier could not finish.
+<!-- # check read-witnesses exit=0 expect=read-witnesses -->
+```sh
+(cd consumer && go run ./reader)
+```
+
+The reader exits 0 after printing `Violated` and the witnesses.
+`Value` fails at `*p` with `nilDereference` and has no return.
+`Positive` safely returns `false` for an empty slice but its postcondition
+reads `s[0]`. `One` returns `0` and breaks the equality without an unsafe
+operation. An empty witness list alone cannot establish success.
+
+## Upgrading from v1.0.0
+
+The schema number stays at 1. Update strict readers before consuming
+new reports. A v1.0.0 decoder with `DisallowUnknownFields` can reject
+them. A permissive reader can silently drop data when writing them back.
+Keep the original CLI files for [comparison](cli.md#which-reports-can-be-compared).
+
+Use keyed literals such as `report.Goal{Kind: "safe"}`. Positional
+literals for these four exported types can fail to compile after the
+upgrade.
+
+| Go type | New fields and JSON keys |
+| --- | --- |
+| `report.Function` | `ExternalConstants` (`externalConstants`) marks a directive that needs a package constant. `BuiltinBooleans` (`builtinBooleans`) confirms use of predeclared `true` or `false` in a contract without such dependencies. |
+| `report.Signature` | `Results` (`results`) lists two or more results in order. A single result still uses `Result` (`result`). |
+| `report.Goal` | `Kind` (`kind`) is `"safe"` for safety goals with empty `Expr`. Ordinary goals keep the zero value and omit the key. |
+| `report.Witness` | `Failure` (`failure`) points to the failed operation. A body panic leaves `ReturnPos` zero and `Result` nil in Go. Both keys are absent in JSON. |
+
+For multiple results, `Witness.Result` is a `[]any` in signature order.
+See [results and failures](cli.md#results-and-failures) for structs,
+sparse slices and decoding Go strings with `strconv.Unquote`.
 
 ## Integrate with go/analysis
 
 Use `goproof.NewAnalyzer(goproof.DefaultTimeout)` in a driver that accepts
 `*analysis.Analyzer`. The [vet tool example](../../cmd/goproof/testdata/vettool/main.go)
 shows the complete setup. The constructor takes a literal per-function
-budget, so passing zero expires immediately. A driver may filter
+budget, so passing zero expires immediately. Supply the source reader,
+diagnostic callback and complete type information, including file scopes
+for imports and selections for field reads. If the driver includes
+test files, GoProof type-checks the non-test files separately using
+the driver's imports and target sizes. It reports an error if it
+cannot recover the selected package. A driver may filter
 diagnostics or check a package with no contracts. Use `Check` when you
 need a positive proof result.

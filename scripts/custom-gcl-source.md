@@ -21,8 +21,12 @@ mkdir -p custom-gcl-source/vendor/github.com/iishabakaev
 mv "goproof-go-$host" custom-gcl-source/vendor/github.com/iishabakaev/goproof
 cd custom-gcl-source
 CGO_ENABLED=0 GOWORK=off GOPROXY=off go build -mod=vendor -trimpath -o custom-gcl ./cmd/golangci-lint
-./custom-gcl run -c vendor/github.com/iishabakaev/goproof/examples/golangci-lint/.golangci.yml ./...
+./custom-gcl run --tests=true -c vendor/github.com/iishabakaev/goproof/examples/golangci-lint/.golangci.yml ./...
 ```
+
+Expect `0 issues.` The linter's `test` and `test/bench` packages contain
+only test files. Use `--tests=true` so the driver loads those packages
+with source files. GoProof still excludes test code from verification.
 
 The build above leaves the default version metadata in place. The
 release build sets the version and strips debug symbols. See
