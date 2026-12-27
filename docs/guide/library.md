@@ -264,6 +264,7 @@ func main() {
 
 <!-- # check read-witnesses exit=0 expect=read-witnesses -->
 ```sh
+gofmt -w consumer/probe/probe.go
 (cd consumer && go run ./reader)
 ```
 

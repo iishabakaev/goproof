@@ -162,7 +162,8 @@ the [supported subset](contracts.md#direct-calls). In the
 mkdir demo
 ```
 
-Save this as `demo/price.go`. Keep the tab before `return`.
+Save this as `demo/price.go`. Run `gofmt` before checking it so the byte
+columns match even if your browser replaced tabs with spaces.
 
 ```go
 package demo
@@ -179,6 +180,7 @@ func Cheaper(x, y Amount) (ok bool) {
 
 <!-- # check price exit=2 expect=unsupported-call -->
 ```sh
+gofmt -w demo/price.go
 goproof -json ./demo
 ```
 

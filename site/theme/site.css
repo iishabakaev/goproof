@@ -144,7 +144,7 @@ footer a:first-child { margin-right: auto; color: var(--ink); font-weight: 700; 
 .scope li a::after { content: " →"; }
 
 /* Guide */
-.guide pre .language-go { white-space: pre-wrap; tab-size: 4; }
+.guide pre :is(.language-go, .language-sh) { white-space: pre-wrap; tab-size: 4; }
 .guide { display: grid; grid-template-columns: minmax(0, 49rem) minmax(0, 16rem); gap: 7%; padding-block: 3rem 4rem; }
 .trail, .pager { display: flex; gap: 1rem; font-size: .92rem; }
 .trail > * + *::before { content: "/"; margin-right: 1rem; color: #799692; }
@@ -186,7 +186,6 @@ td:first-child:nth-last-child(2) code { white-space: nowrap; }
   .quota { padding: 1.15rem; }
   .guide { padding-top: 1.65rem; }
   .guide pre { font-size: .94rem; padding: .85rem; }
-  .guide pre .language-sh { white-space: pre-wrap; }
   th, td { padding: .45em; }
   th:first-child:nth-last-child(3) { width: 31%; }
   article ul, article ol { padding-left: 1.3rem; }

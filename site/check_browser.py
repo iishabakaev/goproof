@@ -56,7 +56,7 @@ with sync_playwright() as playwright:
     assert page.goto(BASE).status == 200
     page.screenshot(path=output / "preview.png")
     page.close()
-    for width in (320, 360, 768, 1280):
+    for width in (320, 360, 768, 961, 1280):
         page = browser.new_page(viewport={"width": width, "height": 800})
         for path in ("guide/", START, "guide/contracts/", EXAMPLES, AUDIO, "guide/cli/", "guide/library/", PLUGIN, ""):
             assert page.goto(BASE + path).status == 200

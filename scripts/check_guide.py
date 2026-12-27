@@ -388,12 +388,13 @@ def check_output(root, name, kind, output):
         check_audio(root, name, output)
     elif name == "prepare-price":
         price, = go_blocks(CLI)
-        (root / "demo/price.go").write_text(price)
+        # MkDocs expands tabs in copied code. Exercise the documented gofmt step.
+        (root / "demo/price.go").write_text(price.expandtabs(4))
     elif kind == "unsupported-call":
         check_price(output)
     elif name == "prepare-reader":
         _, _, probe, reader = go_blocks(LIBRARY)
-        (root / "consumer/probe/probe.go").write_text(probe)
+        (root / "consumer/probe/probe.go").write_text(probe.expandtabs(4))
         (root / "consumer/reader/main.go").write_text(reader)
     elif kind == "read-witnesses":
         check_reader(output)
