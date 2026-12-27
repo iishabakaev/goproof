@@ -12,7 +12,7 @@ import (
 
 type expansion struct {
 	targets.CallBudget
-	work int
+	work, reads, leaves int
 }
 
 func (e *Encoder) call(ctx context.Context, x *ast.CallExpr) ([][]term, error) {
@@ -59,12 +59,22 @@ func (e *Encoder) call(ctx context.Context, x *ast.CallExpr) ([][]term, error) {
 			if e.CheckCall == nil {
 				return nil, e.fn.CallError(x, "unchecked precondition")
 			}
-			p, err := child.condition(ctx, r.Checked)
+			check := child
+			check.trace = &Trace{}
+			// A requires expression may itself introduce lets referring to
+			// observations local to this one push/pop. Fork the prefix.
+			check.defs = &bindings{count: e.defs.count}
+			check.defs.prefix.WriteString(e.defs.prefix.String())
+			p, err := check.condition(ctx, r.Checked)
 			if err != nil {
 				return nil, err
 			}
-			test := conjunction(append(e.conditions, "(not "+p+")"))
-			if err := e.CheckCall(x, r, e.defs.wrap(test)); err != nil {
+			test := conjunction([]string{e.reach(), "(not " + p + ")"})
+			// Argument evaluation and all earlier reads must have succeeded.
+			local := e.seal()
+			local.Reads = append(local.Reads[:len(local.Reads):len(local.Reads)], check.trace.Reads...)
+			local.script += check.seal().script
+			if err := e.CheckCall(x, r, check.defs.wrap(test), local); err != nil {
 				return nil, err
 			}
 		}
@@ -82,12 +92,23 @@ func (e *Encoder) call(ctx context.Context, x *ast.CallExpr) ([][]term, error) {
 			return e.fn.CallError(x, fmt.Sprintf("call expansion work limit %d", maxWork))
 		}
 		frame := child
+		first := len(e.trace.Reads)
 		if err := frame.steps(ctx, p); err != nil {
 			return err
 		}
 		values, err := frame.results(ctx, p.Return.Results)
 		if err != nil {
 			return err
+		}
+		// An expanded helper is already proven safe on these arguments.
+		// Its common prefixes occur in multiple syntactic paths. Retain
+		// observations from just the selected path, once, for replay.
+		if len(e.trace.Reads) > first {
+			active := e.defs.define(term{conjunction([]string{e.reach(), conjunction(frame.conditions)}), 0})
+			for i := first; i < len(e.trace.Reads); i++ {
+				r := &e.trace.Reads[i]
+				r.active = "(and " + active.text + " " + r.active + ")"
+			}
 		}
 		if count == 0 {
 			merged = values

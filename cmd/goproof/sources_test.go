@@ -309,7 +309,7 @@ func sourceCases() []sourceCase {
 		{name: "crbad", source: crlf(neq)},
 		{name: "test", source: disk},
 		{"inner", "package p\n//proof:ensures r == 1\r0\nfunc C() (r int) { return 10 }\n", "p.go:2:23", "p.go:2:23", "Invalid p.C: возврат каретки внутри директивы"},
-		{"invalid", strings.NewReplacer("ensures", "enures", "!=", "==").Replace(virtual), "p.go:3:1", "virtual.go:100", "Invalid p.F: неизвестное ключевое слово, ожидается requires или ensures"},
+		{"invalid", strings.NewReplacer("ensures", "enures", "!=", "==").Replace(virtual), "p.go:3:1", "virtual.go:100", "Invalid p.F: неизвестное ключевое слово, ожидается requires, ensures или safe"},
 		{"unknown", strings.Replace(virtual, "return x", "return id(x)", 1) + "func id(x bool) bool { return x }\n", "p.go:4:34", "virtual.go:101", "Unknown p.F: вызовы и преобразования не поддерживаются"},
 		{name: "violated", source: virtual, prefix: "virtual.go:100"},
 		{name: "spoof", source: strings.Replace(virtual, "virtual.go:100", "p.go:3:1", 1), prefix: "p.go:3:1"},

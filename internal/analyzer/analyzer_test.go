@@ -146,7 +146,7 @@ func TestPhysicalLocations(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	const src = "package p\n//line virtual.go:100\n"
 	check(t, New(time.Second, nil), src+strings.Replace(identity, "ensures", "enures", 1),
-		"p.go:3:1: Invalid p.F: неизвестное ключевое слово, ожидается requires или ensures (p.go:3:1)")
+		"p.go:3:1: Invalid p.F: неизвестное ключевое слово, ожидается requires, ensures или safe (p.go:3:1)")
 	check(t, New(time.Second, nil), src+strings.Replace(identity, "return x", "return id(x)", 1)+"func id(x bool) bool { return x }",
 		"p.go:4:34: Unknown p.F: вызовы и преобразования не поддерживаются (p.go:4:34)")
 }
@@ -163,7 +163,7 @@ func TestWithoutZ3(t *testing.T) {
 		{"orphan", "//proof:ensures true\n\nfunc F() {}", time.Second,
 			[]string{"p.go:3:1: Invalid: директива должна находиться"}},
 		{"missing ensures", "//proof:requires x\nfunc F(x bool) {}", time.Second,
-			[]string{"p.go:3:1: Invalid p.F: нужно хотя бы одно ensures"}},
+			[]string{"p.go:3:1: Invalid p.F: нужно хотя бы одно ensures или safe"}},
 		{"invalid token", "//proof:ensures я == bad\nfunc F(я int) (r int) { return я }", time.Second,
 			[]string{"p.go:3:23: Invalid p.F: unknown name \"bad\""}},
 		{"unsupported", "//proof:ensures true\nfunc F() (r int) {\n\treturn 4 / 2\n}", time.Second,
@@ -217,7 +217,7 @@ func G(я T) (r int) {
 	return я.Read()
 }
 ` + identity, []solver.Result{sat, closed, closed}, []string{
-			"p.go:6:11: Unknown p.G: нужны int, bool, string, определённые на них типы или именованные структуры на входе (p.go:6:11)",
+			"p.go:6:11: Unknown p.G: нужны int, bool, string, определённые на них типы, структуры, указатели или срезы поддерживаемых значений на входе (p.go:6:11)",
 			"p.go:7:12: Unknown p.G: вызов Read не поддерживается. Проверка типов контракта пропущена (p.go:7:12)",
 		}},
 		{"contradiction", "//proof:requires x\n//proof:requires !x\n" + identity,
@@ -372,4 +372,29 @@ func Const()(r int){n:=limit; return n}
 	check(t, a, good)
 	check(t, a, bad, "p.go:4:1: Violated p.Field r == 1 r=2", "p.go:6:1: Violated p.Const r == 1 r=2")
 	check(t, a, good)
+}
+
+func TestReadTypeCache(t *testing.T) {
+	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
+		t.Skip("requires real Z3")
+	}
+	a := New(10*time.Second, nil)
+	const value = `package p
+type Box struct{ N int }
+type Request struct{ Box Box }
+//proof:safe
+func F(p Request)(n int){return p.Box.N}
+`
+	check(t, a, value)
+	check(t, a, strings.Replace(value, "Box Box", "Box *Box", 1), "p.go:4:1: Violated p.F safe p={Box: nil}")
+	check(t, a, value)
+	const shadow = `package p
+//proof:ensures n==7
+func len(s []int)(n int){return 7}
+//proof:ensures n==7
+func F(s []int)(n int){return len(s)}
+`
+	check(t, a, shadow)
+	check(t, a, strings.Replace(shadow, "//proof:ensures n==7\nfunc F", "//proof:ensures n==len(s)\nfunc F", 1), "p.go:4:20: Invalid p.F: expected built-in len")
+	check(t, a, "package p\n//proof:ensures r==(nil>len)\nfunc F(nil,len int)(r bool){return nil>len}")
 }

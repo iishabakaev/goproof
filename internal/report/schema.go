@@ -18,6 +18,7 @@ type (
 	JSONCondition  = report.Condition
 	JSONGoal       = report.Goal
 	JSONWitness    = report.Witness
+	JSONFailure    = report.Failure
 	JSONInput      = report.Input
 	JSONBranch     = report.Branch
 )

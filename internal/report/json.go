@@ -11,8 +11,11 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strconv"
 
 	"github.com/iishabakaev/goproof/internal/concrete"
+	"github.com/iishabakaev/goproof/internal/directive"
+	"github.com/iishabakaev/goproof/internal/subset"
 	"github.com/iishabakaev/goproof/internal/targets"
 	"github.com/iishabakaev/goproof/internal/verify"
 	"github.com/iishabakaev/goproof/internal/witness"
@@ -164,6 +167,10 @@ func diagnostic(d targets.Diagnostic) JSONDiagnostic {
 
 func reasonDiagnostic(err error, pos JSONPosition) JSONDiagnostic {
 	var call *targets.CallError
+	var undef *witness.Undefined
+	if errors.As(err, &undef) {
+		pos = position(undef.Position)
+	}
 	if errors.As(err, &call) {
 		pos = position(call.Position)
 	}
@@ -254,6 +261,9 @@ func jsonFunction(f Function, bits int) (JSONFunction, error) {
 	}
 	for _, c := range src.Goals {
 		g := JSONGoal{Condition: condition(c), Status: Error, Diagnostics: []JSONDiagnostic{}, Witnesses: []JSONWitness{}}
+		if c.Directive.Kind == directive.Safe {
+			g.Kind = "safe"
+		}
 		if result, ok := results[c.Key]; ok {
 			switch status := Status(result.Status); status {
 			case Proven, Violated, Unknown, Invalid, Error:
@@ -278,7 +288,12 @@ func jsonFunction(f Function, bits int) (JSONFunction, error) {
 			g.Diagnostics = append(g.Diagnostics, JSONDiagnostic{Message: "missing result", Pos: &g.Pos})
 		}
 		sortDiagnostics(g.Diagnostics)
-		sortRecords(g.Witnesses, func(w JSONWitness) JSONPosition { return w.ReturnPos })
+		sortRecords(g.Witnesses, func(w JSONWitness) JSONPosition {
+			if w.Failure != nil {
+				return w.Failure.Pos
+			}
+			return w.ReturnPos
+		})
 		fn.Goals = append(fn.Goals, g)
 	}
 	sortRecords(fn.Goals, func(g JSONGoal) JSONPosition { return g.Pos })
@@ -299,6 +314,23 @@ func jsonValue(v concrete.Value, bits int) (any, error) {
 }
 
 func jsonInput(in witness.Input, bits int) (JSONInput, error) {
+	switch {
+	case in.Pointer != nil:
+		v, err := jsonInput(*in.Pointer, bits)
+		return JSONInput{Name: in.Name, Value: map[string]any{"pointee": v.Value}}, err
+	case in.Slice != nil:
+		elements := make([]JSONInput, 0, len(in.Slice.Elements))
+		for _, elem := range in.Slice.Elements {
+			v, err := jsonInput(elem, bits)
+			if err != nil {
+				return JSONInput{}, err
+			}
+			elements = append(elements, v)
+		}
+		return JSONInput{Name: in.Name, Value: map[string]any{"length": strconv.FormatInt(in.Slice.Length, 10), "elements": elements}}, nil
+	case in.Value.Kind == subset.Reference:
+		return JSONInput{Name: in.Name, Value: map[string]any{"nil": true}}, nil
+	}
 	if in.Fields == nil {
 		value, err := jsonValue(in.Value, bits)
 		return JSONInput{Name: in.Name, Value: value}, err
@@ -315,10 +347,25 @@ func jsonInput(in witness.Input, bits int) (JSONInput, error) {
 }
 
 func jsonWitness(f targets.Function, w *witness.Witness, bits int) (JSONWitness, error) {
-	if len(w.Results) != f.Signature.Results().Len() {
-		return JSONWitness{}, fmt.Errorf("wrong witness result count")
+	out := JSONWitness{Inputs: []JSONInput{}, Branches: []JSONBranch{}}
+	if a := w.Failure; a != nil {
+		out.Failure = &JSONFailure{Phase: a.Phase, Kind: "nilDereference", Pos: position(a.Position)}
+		if a.Access.Index != "" {
+			out.Failure.Kind = "indexOutOfRange"
+			out.Failure.Index = a.Access.Index
+			out.Failure.Length = strconv.FormatInt(a.Access.Length, 10)
+		}
 	}
-	out := JSONWitness{Inputs: []JSONInput{}, Branches: []JSONBranch{}, ReturnPos: position(w.ReturnPos)}
+	if w.Failure != nil && w.Failure.Phase == "body" {
+		if len(w.Results) != 0 || w.ReturnPos.IsValid() {
+			return JSONWitness{}, fmt.Errorf("unexpected return on panic")
+		}
+	} else {
+		if len(w.Results) != f.Signature.Results().Len() {
+			return JSONWitness{}, fmt.Errorf("wrong witness result count")
+		}
+		out.ReturnPos = position(w.ReturnPos)
+	}
 	results := make([]any, len(w.Results))
 	for i, r := range w.Results {
 		v, err := jsonInput(r, bits)
@@ -329,7 +376,7 @@ func jsonWitness(f targets.Function, w *witness.Witness, bits int) (JSONWitness,
 	}
 	if len(results) == 1 {
 		out.Result = results[0]
-	} else {
+	} else if len(results) > 0 {
 		out.Result = results
 	}
 	values := make(map[string]witness.Input, len(w.Inputs))

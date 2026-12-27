@@ -10,11 +10,12 @@ import (
 	"math/bits"
 	"strconv"
 
+	"github.com/iishabakaev/goproof/internal/subset"
 	"github.com/iishabakaev/goproof/internal/targets"
 )
 
 // Strings are only copied and compared for equality. In any execution,
-// N input leaves can introduce at most N distinct byte sequences besides
+// N input and observed leaves supply at most N distinct byte sequences besides
 // the constants. Renaming those equivalence classes preserves every
 // branch and goal. The inverse mapping gives concrete replay inputs.
 type stringTable struct {
@@ -29,7 +30,7 @@ func (t *stringTable) add(s string) {
 	}
 }
 
-func (e *Encoder) collectStrings(ctx context.Context) error {
+func (e *Encoder) collectStrings(ctx context.Context, inputs []subset.Leaf) error {
 	t := &e.strings
 	t.labels = make(map[string]int)
 	// Finish the shared constant alphabet before assigning representatives.
@@ -60,7 +61,27 @@ func (e *Encoder) collectStrings(ctx context.Context) error {
 	// introduced by inputs. Its label depends on the literals above.
 	t.add("")
 	count := len(t.values)
-	for _, leaf := range e.fn.Inputs {
+	// Every observation in the root, including expanded calls and all
+	// contract lines, consumes one unit per element leaf. Thus at most
+	// maxReadLeaves additional independent strings can ever be observed.
+	for _, source := range e.sources {
+		if !source.Slice {
+			continue
+		}
+		leaves, err := subset.Leaves(subset.Place{}, source.Elem)
+		if err != nil {
+			return err
+		}
+		hasString := false
+		for _, l := range leaves {
+			hasString = hasString || l.Kind == types.String
+		}
+		if hasString {
+			count += maxReadLeaves
+			break
+		}
+	}
+	for _, leaf := range inputs {
 		if leaf.Kind == types.String {
 			count++
 		}
@@ -87,7 +108,7 @@ func (t *stringTable) collect(ctx context.Context, f targets.Function) error {
 	}
 	for _, list := range [][]targets.Condition{f.Requires, f.Goals} {
 		for _, c := range list {
-			if c.Checked == nil {
+			if c.Checked == nil || c.Checked.Expr == nil {
 				// Diagnose missing conditions lazily in goal order.
 				continue
 			}

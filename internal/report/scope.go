@@ -21,8 +21,8 @@ type packageScope struct {
 }
 
 type functionScope struct {
-	fn                JSONFunction
-	requires, ensures map[string][]JSONCondition
+	fn                      JSONFunction
+	requires, ensures, safe map[string][]JSONCondition
 }
 
 var solverVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+[^"\r\n]*$`)
@@ -118,7 +118,7 @@ func (p packageScope) add(fn JSONFunction, methods map[[2]string]bool, previous 
 	if !token.IsIdentifier(fn.Name) || !p.files[pos.File] || pos.Line < 1 || pos.Byte < 1 || pos == previous {
 		return fmt.Errorf("invalid declaration or position %+v", pos)
 	}
-	f := &functionScope{fn, map[string][]JSONCondition{}, map[string][]JSONCondition{}}
+	f := &functionScope{fn, map[string][]JSONCondition{}, map[string][]JSONCondition{}, map[string][]JSONCondition{}}
 	if fn.Receiver != "" {
 		key := [2]string{receiverName(fn.Receiver), fn.Name}
 		if key[0] == "" || methods[key] && fn.Name != "_" {
@@ -152,6 +152,13 @@ func (p packageScope) add(fn JSONFunction, methods map[[2]string]bool, previous 
 			return fmt.Errorf("invalid %s position %+v", kind, c.Pos)
 		}
 		lines[c.Pos.Line] = true
+		if kind == contract.Safe {
+			if c.Expr != "" || len(group) != 0 {
+				return fmt.Errorf("invalid or duplicate safe goal")
+			}
+			group["safe"] = []JSONCondition{c}
+			return nil
+		}
 		key, err := tokens(c.Expr, kind, sig)
 		if err != nil {
 			return fmt.Errorf("invalid %s %q: %w", kind, c.Expr, err)
@@ -167,6 +174,12 @@ func (p packageScope) add(fn JSONFunction, methods map[[2]string]bool, previous 
 	for _, g := range fn.Goals {
 		if g.Status != Proven {
 			return fmt.Errorf("goal %s", g.Status)
+		}
+		if g.Kind == "safe" {
+			if err := add(contract.Safe, g.Condition, f.safe); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := add(contract.Ensures, g.Condition, f.ensures); err != nil {
 			return err
@@ -192,11 +205,21 @@ func signature(s *JSONSignature) (*types.Signature, error) {
 		if !token.IsIdentifier(p.Name) || p.Name == "_" || seen[p.Name] {
 			return nil, fmt.Errorf("invalid signature parameter %+v", p)
 		}
-		if p.Type != "int" && p.Type != "bool" && p.Type != "string" {
+		base := strings.TrimLeft(p.Type, "*")
+		depth := len(p.Type) - len(base)
+		base, slice := strings.CutPrefix(base, "[]")
+		if depth > 64 || slice && depth == 64 || base != "int" && base != "bool" && base != "string" {
 			return nil, fmt.Errorf("cannot reconstruct signature type %q from JSON v1", p.Type)
 		}
 		seen[p.Name] = true
-		vars = append(vars, types.NewParam(token.NoPos, nil, p.Name, types.Universe.Lookup(p.Type).Type()))
+		t := types.Universe.Lookup(base).Type()
+		if slice {
+			t = types.NewSlice(t)
+		}
+		for range depth {
+			t = types.NewPointer(t)
+		}
+		vars = append(vars, types.NewParam(token.NoPos, nil, p.Name, t))
 	}
 	n := len(s.Inputs)
 	return types.NewSignatureType(nil, nil, nil, types.NewTuple(vars[:n]...), types.NewTuple(vars[n:]...), false), nil

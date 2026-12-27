@@ -13,6 +13,7 @@ type Kind string
 const (
 	Requires Kind = "requires"
 	Ensures  Kind = "ensures"
+	Safe     Kind = "safe"
 )
 
 type Directive struct {
@@ -97,21 +98,22 @@ func Scan(fset *token.FileSet, file *ast.File, src []byte) (map[*ast.FuncDecl][]
 	}
 	for _, fn := range funcs {
 		ds := contracts[fn]
-		if len(ds) > 0 && !hasEnsures(ds) {
-			invalid = append(invalid, Invalid{fn, ds[0].Pos, "нужно хотя бы одно ensures"})
+		safe, goal := false, false
+		for _, d := range ds {
+			if d.Kind == Safe && safe {
+				invalid = append(invalid, Invalid{fn, d.Pos, "повторная директива safe"})
+				delete(contracts, fn)
+				break
+			}
+			safe = safe || d.Kind == Safe
+			goal = goal || safe || d.Kind == Ensures
+		}
+		if len(ds) > 0 && !goal {
+			invalid = append(invalid, Invalid{fn, ds[0].Pos, "нужно хотя бы одно ensures или safe"})
 			delete(contracts, fn)
 		}
 	}
 	return contracts, invalid
-}
-
-func hasEnsures(ds []Directive) bool {
-	for _, d := range ds {
-		if d.Kind == Ensures {
-			return true
-		}
-	}
-	return false
 }
 
 func splitWord(s string) (string, string) {
@@ -133,18 +135,24 @@ func parse(c *ast.Comment) (Directive, string, bool) {
 	rest, ok := strings.CutPrefix(text, "//proof:")
 	if !ok {
 		word, _ := splitWord(strings.TrimLeft(text[2:], " \t"))
-		if strings.HasPrefix(word, "proof:") || word == "go:requires" || word == "go:ensures" {
+		if strings.HasPrefix(word, "proof:") || word == "go:requires" || word == "go:ensures" || word == "go:safe" {
 			return Directive{}, "исправьте префикс на //proof:", true
 		}
 		return Directive{}, "", false
 	}
 	word, expr := splitWord(rest)
 	kind := Kind(word)
+	if kind == Safe {
+		if expr != "" {
+			return Directive{}, "safe не принимает аргументов", true
+		}
+		return Directive{Kind: Safe, Text: text, Pos: c.Pos()}, "", true
+	}
 	if kind != Requires && kind != Ensures {
 		if strings.HasPrefix(rest, "requires") || strings.HasPrefix(rest, "ensures") {
 			return Directive{}, "после ключевого слова нужен пробел или табуляция", true
 		}
-		return Directive{}, "неизвестное ключевое слово, ожидается requires или ensures", true
+		return Directive{}, "неизвестное ключевое слово, ожидается requires, ensures или safe", true
 	}
 	if expr == "" {
 		return Directive{}, "пустое условие", true

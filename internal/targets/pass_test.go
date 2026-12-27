@@ -192,7 +192,7 @@ func G(x T) (r int)
 		t.Fatalf("%v: %v", r, err)
 	}
 	for _, f := range r.Functions {
-		if f.Status != Unknown || len(f.Diagnostics) != 1 || f.Diagnostics[0].Message != "нужны int, bool, string, определённые на них типы или именованные структуры на входе" {
+		if f.Status != Unknown || len(f.Diagnostics) != 1 || f.Diagnostics[0].Message != "нужны int, bool, string, определённые на них типы, структуры, указатели или срезы поддерживаемых значений на входе" {
 			t.Error(f)
 		}
 	}

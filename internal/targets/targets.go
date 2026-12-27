@@ -34,6 +34,13 @@ type Condition struct {
 	Checked   *contract.Condition // nil for unsupported signatures
 }
 
+func (c Condition) Label() string {
+	if c.Directive.Kind == directive.Safe {
+		return "safe"
+	}
+	return "ensures " + c.Directive.Expr
+}
+
 type Diagnostic struct {
 	Package  string
 	Position token.Position
@@ -65,6 +72,13 @@ func (f Function) ProofKey() string {
 	const maxKey = 16 << 10
 	if f.Status != Ready || len(f.calls) != 0 || len(f.Goals) == 0 || len(f.code) == 0 || (f.IntBits != 32 && f.IntBits != 64) {
 		return ""
+	}
+	for _, group := range [][]subset.Leaf{f.Inputs, f.Outputs} {
+		for _, leaf := range group {
+			if leaf.Kind == subset.Reference {
+				return ""
+			}
+		}
 	}
 	size := 1 + len(f.code)
 	conditions := [][]Condition{f.Requires, f.Goals}
@@ -205,6 +219,11 @@ func (f *Function) collect(ds []directive.Directive, scope *types.Scope) {
 	for _, d := range ds {
 		pos := p.FileSet.PositionFor(d.Pos, false)
 		c := Condition{Key: Key{p.Path, f.Decl.Name.Name, pos.Filename, pos.Offset}, Directive: d, Position: pos}
+		if d.Kind == directive.Safe {
+			c.Checked = &contract.Condition{Directive: contract.Safe}
+			f.Goals = append(f.Goals, c)
+			continue
+		}
 		expr, err := contract.Parse(d.Expr, d.ExprPos, p.FileSet)
 		if err == nil && issue == nil {
 			c.Checked, err = contract.CheckInScope(expr, contract.Directive(d.Kind), f.Signature, p.FileSet, scope)

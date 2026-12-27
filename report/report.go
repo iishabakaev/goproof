@@ -135,10 +135,12 @@ type Condition struct {
 	Pos  Position `json:"pos"`
 }
 
-// Goal is one ensures clause. A violated goal has at least one independently
-// replayed counterexample.
+// Goal is one ensures clause or a safe directive. Kind is "safe" and
+// Expr is empty for a safety goal. Ordinary goals omit Kind. A violated
+// goal has at least one independently replayed counterexample.
 type Goal struct {
 	Condition
+	Kind        string       `json:"kind,omitempty"`
 	Status      Status       `json:"status"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
 	Witnesses   []Witness    `json:"witnesses"`
@@ -149,17 +151,33 @@ type Goal struct {
 // For two or more results it is a []any in [Signature.Results] order,
 // with each element represented like [Input.Value].
 type Witness struct {
-	Inputs    []Input  `json:"inputs"`
-	Branches  []Branch `json:"branches"`
-	ReturnPos Position `json:"returnPos"`
-	Result    any      `json:"result"`
+	Inputs   []Input  `json:"inputs"`
+	Branches []Branch `json:"branches"`
+	// A failure in the body has no return position or result.
+	ReturnPos Position `json:"returnPos,omitzero"`
+	Result    any      `json:"result,omitempty"`
+	Failure   *Failure `json:"failure,omitempty"`
+}
+
+// Failure identifies an attempted read in the body or a postcondition.
+// Kind is nilDereference or indexOutOfRange. Only the latter carries an
+// exact signed decimal index and a nonnegative decimal slice length.
+type Failure struct {
+	Phase  string   `json:"phase"`
+	Kind   string   `json:"kind"`
+	Pos    Position `json:"pos"`
+	Index  string   `json:"index,omitempty"`
+	Length string   `json:"length,omitempty"`
 }
 
 // Input gives the value of one parameter in a counterexample.
 // Value is a bool, a signed decimal string for an int, or a quoted Go
 // string literal (decode with strconv.Unquote to recover the original bytes).
 // Structures use []Input in field declaration order, recursively. In JSON
-// these are arrays of {name, value} objects.
+// these are arrays of {name, value} objects. Nil is {"nil":true}. A pointer
+// holds {"pointee":value}. A slice holds a decimal "length" and "elements",
+// an array of observed entries in increasing decimal index (name) order.
+// Unobserved cells can be filled with zero values.
 type Input struct {
 	Name  string `json:"name"`
 	Value any    `json:"value"`

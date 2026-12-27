@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/iishabakaev/goproof/internal/contract"
 	"github.com/iishabakaev/goproof/internal/paths"
 	"github.com/iishabakaev/goproof/internal/subset"
 )
@@ -22,7 +23,7 @@ type bindings struct {
 
 func (b *bindings) define(t term) term {
 	// A copy of a symbol, numeral or boolean needs no new definition.
-	if !strings.HasPrefix(t.text, "(") {
+	if b == nil || !strings.HasPrefix(t.text, "(") {
 		return t
 	}
 	name := "v" + strconv.Itoa(b.count)
@@ -32,6 +33,9 @@ func (b *bindings) define(t term) term {
 }
 
 func (b *bindings) wrap(expr string) string {
+	if b == nil {
+		return expr
+	}
 	return b.prefix.String() + expr + strings.Repeat(")", b.count)
 }
 
@@ -49,19 +53,40 @@ func conjunction(parts []string) string {
 // Path computes the guard at the original decision points and binds the
 // complete return tuple. The receiver copy owns the mutable body state.
 func (e Encoder) Path(ctx context.Context, p paths.Path) (guard, bind string, err error) {
+	x, err := e.Execute(ctx, p)
+	return x.Guard, x.Bind, err
+}
+
+type Execution struct {
+	Trace
+	Guard, Bind, Failure string
+}
+
+func (e Encoder) Execute(ctx context.Context, p paths.Path) (Execution, error) {
 	if err := ctx.Err(); err != nil {
-		return "", "", err
+		return Execution{}, err
 	}
 	e.defs = &bindings{}
+	e.trace = &Trace{}
 	if err := e.steps(ctx, p); err != nil {
-		return "", "", err
+		return Execution{}, err
 	}
-	guard = "true"
-	if len(e.conditions) != 0 {
-		guard = e.defs.wrap(conjunction(e.conditions))
+	bind, err := e.bindReturn(ctx, e.defs, p.Return.Results)
+	if err != nil {
+		return Execution{}, err
 	}
-	bind, err = e.bindReturn(ctx, e.defs, p.Return.Results)
-	return guard, bind, err
+	x := Execution{Guard: "true", Bind: bind, Trace: e.seal()}
+	if len(e.conditions)+len(e.safety) > 0 {
+		x.Guard = e.defs.wrap(e.reach())
+	}
+	var safe []string
+	for _, r := range x.Reads {
+		safe = append(safe, "(=> "+r.Active.Name+" "+r.Valid.Name+")")
+	}
+	if len(safe) != 0 {
+		x.Failure = "(not " + conjunction(safe) + ")"
+	}
+	return x, ctx.Err()
 }
 
 func (e *Encoder) steps(ctx context.Context, p paths.Path) error {
@@ -69,11 +94,13 @@ func (e *Encoder) steps(ctx context.Context, p paths.Path) error {
 	for _, leaf := range e.fn.Outputs {
 		e.names[leaf.Place] = e.zero(leaf.Kind)
 	}
-	e.conditions = nil
+	e.conditions, e.safety = nil, nil
+	e.step, e.branch = 0, 0
 	for _, step := range p.Steps {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		e.step++
 		switch s := step.(type) {
 		case *ast.DeclStmt:
 			for _, spec := range s.Decl.(*ast.GenDecl).Specs {
@@ -87,7 +114,7 @@ func (e *Encoder) steps(ctx context.Context, p paths.Path) error {
 				return err
 			}
 		case *ast.IfStmt:
-			i := len(e.conditions)
+			i := e.branch
 			if i >= len(p.Branches) || p.Branches[i].Cond != s.Cond {
 				return fmt.Errorf("inconsistent path branch")
 			}
@@ -96,6 +123,7 @@ func (e *Encoder) steps(ctx context.Context, p paths.Path) error {
 				return err
 			}
 			e.conditions = append(e.conditions, test)
+			e.branch++
 		case *ast.ExprStmt:
 			if _, err := e.call(ctx, ast.Unparen(s.X).(*ast.CallExpr)); err != nil {
 				return err
@@ -105,7 +133,7 @@ func (e *Encoder) steps(ctx context.Context, p paths.Path) error {
 			return fmt.Errorf("unexpected path step %T", step)
 		}
 	}
-	if len(e.conditions) != len(p.Branches) || p.Return == nil {
+	if e.branch != len(p.Branches) || p.Return == nil {
 		return fmt.Errorf("incomplete path")
 	}
 	return nil
@@ -239,16 +267,24 @@ func (e *Encoder) zero(k types.BasicKind) term {
 // value flattens a Go value in declaration order. Literal keys only
 // determine the source expression for each slot, never the slot order.
 func (e *Encoder) value(ctx context.Context, x ast.Expr) ([]term, error) {
+	return e.valueOf(ctx, x, nil)
+}
+
+func (e *Encoder) valueOf(ctx context.Context, x ast.Expr, c *contract.Condition) ([]term, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	info := e.fn.Package.TypesInfo
-	t := info.TypeOf(x)
+	uses := info.Uses
+	if c != nil {
+		uses = c.Uses
+	}
+	t := e.typeOf(x, c)
 	if t == nil {
 		return nil, fmt.Errorf("untyped value")
 	}
-	if subset.Kind(t) != types.Invalid {
-		v, err := e.expr(ctx, x, nil)
+	if subset.Kind(t) != types.Invalid || subset.IsReference(t) || subset.IsNil(x, uses) {
+		v, err := e.expr(ctx, x, c)
 		return []term{v}, err
 	}
 	x = ast.Unparen(x)
@@ -292,12 +328,9 @@ func (e *Encoder) value(ctx context.Context, x ast.Expr) ([]term, error) {
 		}
 		return values, nil
 	}
-	p, _ := subset.Resolve(x, info.Uses)
+	p, _ := subset.Resolve(x, uses)
 	if p.Root == nil {
-		if sel, ok := x.(*ast.SelectorExpr); ok {
-			return e.selection(ctx, sel)
-		}
-		return nil, fmt.Errorf("unbound structure %T", x)
+		return e.project(ctx, x, c)
 	}
 	leaves, err := subset.Leaves(p, t)
 	if err != nil {
@@ -313,15 +346,50 @@ func (e *Encoder) value(ctx context.Context, x ast.Expr) ([]term, error) {
 	return values, nil
 }
 
-// A selector rooted at a literal has no storage. Project its receiver's
-// leaves, including a possibly empty range for a field with no scalars.
-func (e *Encoder) selection(ctx context.Context, x *ast.SelectorExpr) ([]term, error) {
-	values, err := e.value(ctx, x.X)
+func (e *Encoder) single(ctx context.Context, x ast.Expr, c *contract.Condition) (term, error) {
+	parts, err := e.project(ctx, x, c)
+	if err != nil {
+		return term{}, err
+	}
+	if len(parts) != 1 {
+		return term{}, fmt.Errorf("non-scalar projection")
+	}
+	return parts[0], nil
+}
+
+// Evaluate the receiver even if a projection has no scalar leaves.
+func (e *Encoder) project(ctx context.Context, expr ast.Expr, c *contract.Condition) ([]term, error) {
+	switch x := expr.(type) {
+	case *ast.IndexExpr:
+		return e.index(ctx, x, c)
+	case *ast.StarExpr:
+		ref, err := e.expr(ctx, x.X, c)
+		if err != nil {
+			return nil, err
+		}
+		return e.deref(ref, e.typeOf(x, c), x.Star)
+	}
+	x, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return nil, fmt.Errorf("unbound value %T", expr)
+	}
+	values, err := e.valueOf(ctx, x.X, c)
 	if err != nil {
 		return nil, err
 	}
-	info := e.fn.Package.TypesInfo
-	fields := info.TypeOf(x.X).Underlying().(*types.Struct)
+	t := e.typeOf(x.X, c)
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		t = ptr.Elem()
+		values, err = e.deref(values[0], t, x.Sel.Pos())
+		if err != nil {
+			return nil, err
+		}
+	}
+	uses := e.fn.Package.TypesInfo.Uses
+	if c != nil {
+		uses = c.Uses
+	}
+	fields := t.Underlying().(*types.Struct)
 	start := 0
 	for f := range fields.Fields() {
 		leaves, err := subset.Leaves(subset.Place{}, f.Type())
@@ -329,7 +397,7 @@ func (e *Encoder) selection(ctx context.Context, x *ast.SelectorExpr) ([]term, e
 			return nil, err
 		}
 		end := start + len(leaves)
-		if f == info.Uses[x.Sel] {
+		if f == uses[x.Sel] {
 			return values[start:end], nil
 		}
 		start = end

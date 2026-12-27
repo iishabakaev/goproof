@@ -25,7 +25,7 @@ func source(t *testing.T, text string) (token.Pos, *token.FileSet) {
 }
 
 func TestParse(t *testing.T) {
-	for _, text := range []string{"p.a.b", "(`a b` == \"a b\")", "0", "true", "false", "(-x + 0)", "!ok", "a-b-c", "a+b <= c && ok || !ok", "a < b", "a > b", "a >= b", "a == b", "a != b", "x + true", "x == ok", "x + 1"} {
+	for _, text := range []string{"s[0]", "(*p).X", "len(s)", "p!=nil", "p.a.b", "(`a b` == \"a b\")", "0", "true", "false", "(-x + 0)", "!ok", "a-b-c", "a+b <= c && ok || !ok", "a < b", "a > b", "a >= b", "a == b", "a != b", "x + true", "x == ok", "x + 1"} {
 		start, fs := source(t, text)
 		expr, err := Parse(text, start, fs)
 		if err != nil {
@@ -78,7 +78,7 @@ func TestInvalid(t *testing.T) {
 	for text, offset := range map[string]int{
 		"": 0, "01": 0, "1_000": 0, "0x10": 0, "0b11": 0, "0o7": 0, "1.0": 0, "'a'": 0,
 		`"\q"`: 2, "\x60open": 0,
-		"x.": 2, "x[0]": 1, "x = y": 2, "f()": 1, "old(x)": 3, "x * y": 2, "x / y": 2, "+x": 0, "x // comment": 2, "x /* c */": 2,
+		"x.": 2, "x[:]": 2, "x = y": 2, "f()": 1, "old(x)": 3, "x * y": 2, "x / y": 2, "+x": 0, "x // comment": 2, "x /* c */": 2,
 		"x y": 2, "x; y": 1, "x;": 1, "x +": 3, "(x": 2, "x\ny": 1, "\uFEFFx": 0,
 		"число\t* 2": len("число\t"), "число\t+ )": len("число\t+ "),
 	} {
@@ -91,6 +91,34 @@ func TestInvalid(t *testing.T) {
 		}
 		if e.Pos.Filename != "input.go" || e.Pos.Line != 3 || e.Pos.Column != 1+len("\t//proof:ensures\t")+offset {
 			t.Errorf("%q: %v", text, e)
+		}
+	}
+}
+
+func TestReadPositions(t *testing.T) {
+	const text = "len(вход.Данные) > 0 && (*вход.Данные[я]).Число != 0"
+	start, fs := source(t, text)
+	expr, err := Parse(text, start, fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for node := range ast.Preorder(expr) {
+		var at token.Pos
+		var want string
+		switch n := node.(type) {
+		case *ast.IndexExpr:
+			at, want = n.Lbrack, "["
+		case *ast.StarExpr:
+			at, want = n.Star, "*"
+		case *ast.CallExpr:
+			at, want = n.Lparen, "("
+		case *ast.SelectorExpr:
+			if n.Sel.Name == "Число" {
+				at, want = n.Sel.Pos(), "Число"
+			}
+		}
+		if want != "" && at != start+token.Pos(strings.Index(text, want)) {
+			t.Fatal(want, fs.PositionFor(at, false))
 		}
 	}
 }

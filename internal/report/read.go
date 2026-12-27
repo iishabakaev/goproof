@@ -92,7 +92,7 @@ func checkShape(dec *json.Decoder, t reflect.Type, key string) error {
 				}
 				continue
 			}
-			if !seen[name] && name != "receiver" {
+			if !seen[name] && name != "receiver" && name != "kind" {
 				return fmt.Errorf("missing key %q", name)
 			}
 		}
@@ -106,6 +106,9 @@ func checkShape(dec *json.Decoder, t reflect.Type, key string) error {
 			}
 		}
 	default:
+		if key == "kind" && v != "safe" {
+			return fmt.Errorf("invalid goal kind %q", v)
+		}
 		if key == "receiver" && v == "" {
 			return fmt.Errorf("empty receiver")
 		}

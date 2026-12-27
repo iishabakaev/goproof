@@ -160,3 +160,30 @@ func TestDirectiveBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestSafe(t *testing.T) {
+	const pre = "package p\r\n//line other.go:98\r\n"
+	const fn = "func F()(r int){return}"
+	fs, f, ds, issues := scanSource(t, pre+"//proof:requires true\r\n\t//proof:safe \t\r\n//proof:ensures true\r\n"+fn)
+	got := ds[f.Decls[0].(*ast.FuncDecl)]
+	if len(issues) != 0 || len(got) != 3 || got[1].Kind != Safe || got[1].Expr != "" || got[1].ExprPos.IsValid() {
+		t.Fatal(got, issues)
+	}
+	if p := fs.PositionFor(got[1].Pos, false); p.Line != 4 || p.Column != 2 {
+		t.Fatal(p)
+	}
+	for _, src := range []string{
+		"//proof:safe 1\n" + fn, "//proof:safe // extra\n" + fn, "//proof:safe\n\n" + fn,
+		"//proof:safe\n//proof:ensures true\n//proof:safe\n" + fn,
+		"//go:safe\n" + fn, "// proof:safe\n" + fn, "/*proof:safe*/\n" + fn,
+		"var x int //proof:safe\n" + fn, "func F(){\n//proof:safe\n}", "//proof:sa\rfe\n" + fn,
+	} {
+		fs, _, valid, bad := scanSource(t, pre+src)
+		if len(bad) != 1 || len(valid) != 0 || !bad[0].Pos.IsValid() {
+			t.Fatal(src, valid, bad)
+		}
+		if strings.Count(src, "//proof:safe") == 2 && fs.PositionFor(bad[0].Pos, false).Line != 5 {
+			t.Fatal(bad)
+		}
+	}
+}

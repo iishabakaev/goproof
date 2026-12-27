@@ -11,6 +11,9 @@ import (
 )
 
 func zero(t types.Type) operand {
+	if subset.IsReference(t) {
+		return operand{kind: subset.Reference}
+	}
 	v := operand{kind: subset.Kind(t)}
 	switch v.kind {
 	case types.Int:
@@ -79,7 +82,7 @@ func (e evaluator) literal(lit *ast.CompositeLit) (operand, error) {
 
 func (e evaluator) list(exprs []ast.Expr) ([]operand, error) {
 	if len(exprs) == 1 {
-		if call, ok := ast.Unparen(exprs[0]).(*ast.CallExpr); ok {
+		if call, ok := ast.Unparen(exprs[0]).(*ast.CallExpr); ok && !subset.IsLen(call, e.uses) {
 			return e.call(call)
 		}
 	}
@@ -121,7 +124,7 @@ func (e evaluator) assign(lhs, rhs []ast.Expr) error {
 }
 
 // Evaluate the actuals before creating the callee's parameter storage.
-// Only its returned values cross the boundary, never its execution trace.
+// Body accesses join the caller's trace. Branches and locals stay private.
 func (e evaluator) call(x *ast.CallExpr) ([]operand, error) {
 	if err := e.ctx.Err(); err != nil {
 		return nil, err
@@ -141,7 +144,7 @@ func (e evaluator) call(x *ast.CallExpr) ([]operand, error) {
 	if len(args) != g.Signature.Params().Len() {
 		return nil, fmt.Errorf("wrong argument count")
 	}
-	child := evaluator{ctx: e.ctx, calls: e.calls, vars: make(map[subset.Place]operand)}
+	child := evaluator{ctx: e.ctx, calls: e.calls, memory: e.memory, goal: len(g.Goals), trace: e.trace, vars: make(map[subset.Place]operand)}
 	for i, arg := range args {
 		v := g.Signature.Params().At(i)
 		child.store(subset.Place{Root: v}, v.Type(), arg)

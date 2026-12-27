@@ -41,12 +41,18 @@ func (s Symbol) declaration(linear bool) string {
 // the mutable state used to encode an individual path.
 type Encoder struct {
 	Header  string   // input declarations and domain, the solver sets the logic
-	Inputs  []Symbol // scalar leaves in fn.Inputs order
+	Inputs  []Symbol // fn.Inputs followed by the immutable snapshots
 	Outputs []Symbol // scalar leaves in fn.Outputs order
 	P       string   // conjunction of requires
 	// CheckCall receives a closed counterexample predicate over the root
 	// inputs before the call's body is expanded. Only nil discharges it.
-	CheckCall func(*ast.CallExpr, targets.Condition, string) error
+	CheckCall    func(*ast.CallExpr, targets.Condition, string, Trace) error
+	Requires     Trace
+	Undefined    string // empty if every requires is total
+	sources      []subset.Source
+	trace        *Trace
+	safety       []string
+	step, branch int
 
 	fn            targets.Function
 	width         int
@@ -82,56 +88,63 @@ func newEncoder(ctx context.Context, fn targets.Function, width int, linear bool
 		return nil, fmt.Errorf("function is not ready")
 	}
 	e := &Encoder{fn: fn, width: width, names: make(map[subset.Place]term), linear: linear, expansion: &expansion{}}
-	if err := e.collectStrings(ctx); err != nil {
+	leaves, sources, err := subset.Snapshot(fn.Inputs)
+	if err != nil {
+		return nil, err
+	}
+	e.sources = sources
+	if err := e.collectStrings(ctx, leaves); err != nil {
 		return nil, err
 	}
 	if linear {
 		e.half = new(big.Int).Lsh(big.NewInt(1), uint(width-1)).String()
 		e.modulus = new(big.Int).Lsh(big.NewInt(1), uint(width)).String()
 	}
-	symbol := func(name string, kind types.BasicKind) Symbol {
-		s := Symbol{Name: name, Kind: kind}
-		switch kind {
-		case types.Int:
-			s.Bits = width
-		case types.String:
-			s.Bits = e.strings.width()
-		}
-		return s
-	}
 	var b strings.Builder
-	for _, leaf := range fn.Inputs {
+	for i, leaf := range leaves {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		s := symbol("arg"+strconv.Itoa(len(e.Inputs)), leaf.Kind)
+		s := e.symbol("arg"+strconv.Itoa(len(e.Inputs)), leaf.Kind)
 		e.Inputs = append(e.Inputs, s)
-		e.names[leaf.Place] = term{s.Name, s.Bits}
-		b.WriteString(s.declaration(linear))
-		if s.Kind == types.String {
-			b.WriteString(e.stringDomain(s))
-		} else if linear && s.Kind == types.Int {
-			fmt.Fprintf(&b, "(assert (and (<= (- %s) %s) (< %s %s)))\n", e.half, s.Name, s.Name, e.half)
+		if i < len(fn.Inputs) {
+			e.names[leaf.Place] = term{s.Name, s.Bits}
 		}
+		b.WriteString(s.declaration(linear))
+		b.WriteString(e.domain(s))
 	}
+	e.snapshotDomain(&b)
 	e.Header = b.String()
 	for i, leaf := range fn.Outputs {
 		name := "out"
 		if len(fn.Outputs) > 1 {
 			name += strconv.Itoa(i)
 		}
-		s := symbol(name, leaf.Kind)
+		s := e.symbol(name, leaf.Kind)
 		e.Outputs = append(e.Outputs, s)
 		e.names[leaf.Place] = term{s.Name, s.Bits}
 	}
-	parts := make([]string, 0, len(fn.Requires))
+	e.trace = &Trace{}
+	var parts, allowed, defined []string
 	for _, r := range fn.Requires {
-		p, err := e.condition(ctx, r.Checked)
+		d, v, err := e.partial(ctx, r.Checked)
 		if err != nil {
 			return nil, err
 		}
-		parts = append(parts, p)
+		if d == "true" {
+			parts = append(parts, v)
+			allowed = append(allowed, v)
+			continue
+		}
+		parts = append(parts, "(and "+d+" "+v+")")
+		allowed = append(allowed, "(=> "+d+" "+v+")")
+		defined = append(defined, d)
 	}
+	if len(defined) > 0 {
+		e.Undefined = "(and " + conjunction(allowed) + " (not " + conjunction(defined) + "))"
+	}
+	e.Requires = e.seal()
+	e.trace = &Trace{}
 	e.P = conjunction(parts)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -163,17 +176,43 @@ func (e *Encoder) Goal(ctx context.Context, i int) (string, error) {
 }
 
 func (e *Encoder) condition(ctx context.Context, c *contract.Condition) (string, error) {
-	if c == nil {
-		return "", fmt.Errorf("missing condition")
-	}
-	t, err := e.expr(ctx, c.Expr, c)
+	d, v, err := e.partial(ctx, c)
 	if err != nil {
 		return "", err
 	}
-	if t.bits != 0 {
-		return "", fmt.Errorf("non-boolean condition")
+	if d == "true" {
+		return v, nil
 	}
-	return t.text, ctx.Err()
+	return "(and " + d + " " + v + ")", nil
+}
+
+func (e Encoder) Postcondition(ctx context.Context, i int) (string, Trace, error) {
+	e.trace = &Trace{}
+	q, err := e.Goal(ctx, i)
+	if err != nil {
+		return "", Trace{}, err
+	}
+	return q, e.seal(), nil
+}
+
+// Evaluate each contract line in isolation. In particular, a later requires
+// can exclude an input but cannot guard a read within this expression.
+func (e Encoder) partial(ctx context.Context, c *contract.Condition) (string, string, error) {
+	if c == nil {
+		return "", "", fmt.Errorf("missing condition")
+	}
+	if c.Directive == contract.Safe {
+		return "true", "true", ctx.Err()
+	}
+	e.conditions, e.safety = nil, nil
+	t, err := e.expr(ctx, c.Expr, c)
+	if err != nil {
+		return "", "", err
+	}
+	if t.bits != 0 {
+		return "", "", fmt.Errorf("non-boolean condition")
+	}
+	return conjunction(e.safety), t.text, ctx.Err()
 }
 
 type term struct {
@@ -267,6 +306,13 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 	}
 	switch n := x.(type) {
 	case *ast.CallExpr:
+		if subset.IsLen(n, uses) {
+			ref, err := e.expr(ctx, n.Args[0], c)
+			if err != nil {
+				return term{}, err
+			}
+			return e.length(ref, e.typeOf(n.Args[0], c)), nil
+		}
 		values, err := e.call(ctx, n)
 		if err != nil {
 			return term{}, err
@@ -275,20 +321,18 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 			return term{}, fmt.Errorf("non-scalar call")
 		}
 		return values[0][0], nil
+	case *ast.StarExpr, *ast.IndexExpr:
+		return e.single(ctx, n, c)
 	case *ast.Ident, *ast.SelectorExpr:
+		if subset.IsNil(n, uses) {
+			return e.zero(subset.Reference), nil
+		}
 		place, obj := subset.Resolve(n, uses)
 		if s, ok := e.names[place]; ok {
 			return s, nil
 		}
-		if sel, ok := n.(*ast.SelectorExpr); ok && c == nil && place.Root == nil && obj == nil {
-			fields, err := e.selection(ctx, sel)
-			if err != nil {
-				return term{}, err
-			}
-			if len(fields) != 1 {
-				return term{}, fmt.Errorf("non-scalar field")
-			}
-			return fields[0], nil
+		if _, ok := n.(*ast.SelectorExpr); ok && place.Root == nil && obj == nil {
+			return e.single(ctx, n, c)
 		}
 		if obj != nil && c != nil {
 			v := obj.Val()
@@ -341,7 +385,7 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 			return term{}, err
 		}
 		prefix := e.conditions
-		if c == nil && !e.inlined && (n.Op == token.LAND || n.Op == token.LOR) {
+		if n.Op == token.LAND || n.Op == token.LOR {
 			guard := a.text
 			if n.Op == token.LOR {
 				guard = "(not " + guard + ")"

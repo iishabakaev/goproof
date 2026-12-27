@@ -136,11 +136,16 @@ func functionDiff(out *strings.Builder, name string, a, b *functionScope) {
 			for _, c := range entries {
 				positions = append(positions, location(c.Pos))
 			}
-			fmt.Fprintf(out, "%s %s %s %s %s (%d -> %d)\n", name, kind, sign, strings.Join(positions, ", "), entries[0].Expr, len(left), len(right))
+			expr := ""
+			if kind != "safe" {
+				expr = " " + entries[0].Expr
+			}
+			fmt.Fprintf(out, "%s %s %s %s%s (%d -> %d)\n", name, kind, sign, strings.Join(positions, ", "), expr, len(left), len(right))
 		}
 	}
 	conditions("requires", a.requires, b.requires)
 	conditions("ensures", a.ensures, b.ensures)
+	conditions("safe", a.safe, b.safe)
 }
 
 func signatureText(s *JSONSignature) string {

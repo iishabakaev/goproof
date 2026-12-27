@@ -12,11 +12,13 @@ import (
 	"math/big"
 	"strconv"
 
+	"github.com/iishabakaev/goproof/internal/directive"
 	"github.com/iishabakaev/goproof/internal/subset"
 	"github.com/iishabakaev/goproof/internal/targets"
 )
 
-// Value represents a signed Go int, a bool or a byte string. The zero value is invalid.
+// Value is a signed Go int, bool, byte string or immutable source handle.
+// The zero value is invalid.
 type Value struct {
 	Kind  types.BasicKind
 	Int   int64
@@ -48,15 +50,18 @@ type Branch struct {
 // Execution records the statements reached by interpreting the AST,
 // independently of the paths enumerated for symbolic execution.
 type Execution struct {
-	Steps    []ast.Stmt // declarations, assignments, discarded calls and branch tests
-	Requires []bool
-	Path     []Branch
-	Return   *ast.ReturnStmt
-	Results  []Value // scalar leaves in targets.Function.Outputs order
-	Ensures  []bool
+	Steps                         []ast.Stmt // declarations, assignments, discarded calls and branch tests
+	Requires                      []bool
+	Path                          []Branch
+	Return                        *ast.ReturnStmt
+	Results                       []Value // scalar leaves in targets.Function.Outputs order
+	Ensures                       []bool
+	Reads                         []Access
+	RequireFailures, GoalFailures []*Access
+	BodyFailure                   *Access
 }
 
-// Evaluate takes scalar leaves in f.Inputs order. Conditions follow Requires and Goals
+// Evaluate takes leaves in subset.Snapshot order. Conditions follow Requires and Goals
 // respectively. A false precondition is recorded and does not stop evaluation.
 func Evaluate(ctx context.Context, f targets.Function, inputs []Value) (Execution, error) {
 	if f.IntBits != 32 && f.IntBits != 64 {
@@ -67,31 +72,19 @@ func Evaluate(ctx context.Context, f targets.Function, inputs []Value) (Executio
 
 // Tests can exercise the same interpreter at a smaller model width.
 func evaluate(ctx context.Context, f targets.Function, inputs []Value, bits int) (Execution, error) {
+	return interpret(ctx, f, inputs, nil, bits, len(f.Goals))
+}
+
+func interpret(ctx context.Context, f targets.Function, inputs []Value, elements map[Element][]Value, bits, goal int) (Execution, error) {
 	if err := ctx.Err(); err != nil {
 		return Execution{}, err
 	}
 	if f.Status != targets.Ready {
 		return Execution{}, fmt.Errorf("target is not ready: %s", f.Status)
 	}
-	if len(inputs) != len(f.Inputs) {
-		return Execution{}, fmt.Errorf("got %d input leaves, want %d", len(inputs), len(f.Inputs))
-	}
-	e := evaluator{ctx: ctx, vars: make(map[subset.Place]operand), calls: &targets.CallBudget{}}
-	for i, v := range inputs {
-		if err := ctx.Err(); err != nil {
-			return Execution{}, err
-		}
-		leaf := f.Inputs[i]
-		switch {
-		case leaf.Kind == types.Int && v == Integer(v.Int) && signed(v.Int, bits) == v.Int:
-			e.vars[leaf.Place] = operand{kind: types.Int, n: big.NewInt(v.Int)}
-		case leaf.Kind == types.Bool && v == Boolean(v.Bool):
-			e.vars[leaf.Place] = boolean(v.Bool)
-		case leaf.Kind == types.String && v == String(v.Bytes):
-			e.vars[leaf.Place] = operand{kind: types.String, s: v.Bytes}
-		default:
-			return Execution{}, fmt.Errorf("invalid input for %s%s (%d-bit int): %+v", leaf.Place.Root.Name(), leaf.Place.Path, bits, v)
-		}
+	e := evaluator{ctx: ctx, vars: make(map[subset.Place]operand), calls: &targets.CallBudget{}, memory: &memory{values: inputs, elements: elements}, goal: goal}
+	if err := e.memory.initialize(ctx, f, bits, e.vars); err != nil {
+		return Execution{}, err
 	}
 	return e.run(f, bits, false)
 }
@@ -99,7 +92,13 @@ func evaluate(ctx context.Context, f targets.Function, inputs []Value, bits int)
 func (e evaluator) run(f targets.Function, bits int, nested bool) (Execution, error) {
 	var out Execution
 	var err error
-	out.Requires, err = e.conditions(f.Requires)
+	trace := e.trace
+	if !nested {
+		e.trace = &out.Reads
+	} else {
+		e.trace = nil
+	}
+	out.Requires, out.RequireFailures, err = e.conditions(f.Requires, len(f.Requires))
 	if err != nil {
 		return Execution{}, err
 	}
@@ -110,7 +109,13 @@ func (e evaluator) run(f targets.Function, bits int, nested bool) (Execution, er
 			}
 		}
 	}
+	if !nested && e.goal < 0 {
+		return out, nil
+	}
 	body := e
+	if nested {
+		body.trace = trace
+	}
 	// Operands are immutable. Replacing a leaf must not change the
 	// parameter values seen by the postconditions.
 	body.vars = maps.Clone(e.vars)
@@ -121,8 +126,16 @@ func (e evaluator) run(f targets.Function, bits int, nested bool) (Execution, er
 	body.fn = &f
 	body.info = f.Package.TypesInfo
 	body.uses = body.info.Uses
-	if err := body.exec(f.Decl.Body, &out); err != nil {
+	stop := func(err error) (Execution, error) {
+		if a, ok := err.(*Access); ok && !nested {
+			out.BodyFailure = a
+			out.Return = nil
+			return out, nil
+		}
 		return Execution{}, err
+	}
+	if err := body.exec(f.Decl.Body, &out); err != nil {
+		return stop(err)
 	}
 	if out.Return == nil {
 		return Execution{}, fmt.Errorf("no return reached")
@@ -130,7 +143,7 @@ func (e evaluator) run(f targets.Function, bits int, nested bool) (Execution, er
 	if len(out.Return.Results) > 0 {
 		values, err := body.list(out.Return.Results)
 		if err != nil {
-			return Execution{}, err
+			return stop(err)
 		}
 		if len(values) != f.Signature.Results().Len() {
 			return Execution{}, fmt.Errorf("wrong return arity")
@@ -151,11 +164,13 @@ func (e evaluator) run(f targets.Function, bits int, nested bool) (Execution, er
 			out.Results = append(out.Results, Integer(v.n.Int64()))
 		case types.Bool:
 			out.Results = append(out.Results, Boolean(v.b))
+		case subset.Reference:
+			out.Results = append(out.Results, Reference(v.ref))
 		case types.String:
 			out.Results = append(out.Results, String(v.s))
 		}
 	}
-	out.Ensures, err = e.conditions(f.Goals)
+	out.Ensures, out.GoalFailures, err = e.conditions(f.Goals, e.goal)
 	if err != nil {
 		return Execution{}, err
 	}
@@ -173,26 +188,42 @@ func (e evaluator) run(f targets.Function, bits int, nested bool) (Execution, er
 }
 
 type evaluator struct {
-	ctx   context.Context
-	fn    *targets.Function
-	calls *targets.CallBudget
-	vars  map[subset.Place]operand
-	uses  map[*ast.Ident]types.Object
-	info  *types.Info // body only
-	bits  int         // zero for exact contract arithmetic
+	ctx    context.Context
+	memory *memory
+	trace  *[]Access
+	goal   int
+	types  map[ast.Expr]types.Type
+	fn     *targets.Function
+	calls  *targets.CallBudget
+	vars   map[subset.Place]operand
+	uses   map[*ast.Ident]types.Object
+	info   *types.Info // body only
+	bits   int         // zero for exact contract arithmetic
 }
 
-func (e evaluator) conditions(cs []targets.Condition) ([]bool, error) {
+func (e evaluator) conditions(cs []targets.Condition, selected int) ([]bool, []*Access, error) {
 	values := make([]bool, len(cs))
+	failures := make([]*Access, len(cs))
 	for i, c := range cs {
-		e.uses = c.Checked.Uses
+		if selected < len(cs) && selected != i {
+			continue
+		}
+		if c.Directive.Kind == directive.Safe {
+			values[i] = true
+			continue
+		}
+		e.uses, e.types = c.Checked.Uses, c.Checked.GoTypes
 		v, err := e.expr(c.Checked.Expr)
+		if a, ok := err.(*Access); ok {
+			failures[i] = a
+			continue
+		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		values[i] = v.b
 	}
-	return values, nil
+	return values, failures, nil
 }
 
 func (e evaluator) exec(stmt ast.Stmt, out *Execution) error {
@@ -254,6 +285,7 @@ func (e evaluator) exec(stmt ast.Stmt, out *Execution) error {
 // An operand is immutable. Contract integers need not fit a machine word.
 type operand struct {
 	kind   types.BasicKind
+	ref    int64
 	n      *big.Int
 	b      bool
 	s      string
@@ -303,7 +335,22 @@ func (e evaluator) expr(expr ast.Expr) (operand, error) {
 		}
 	}
 	switch x := expr.(type) {
+	case *ast.StarExpr:
+		p, err := e.expr(x.X)
+		if err != nil {
+			return operand{}, err
+		}
+		return e.deref(p, x.Star)
+	case *ast.IndexExpr:
+		return e.index(x)
 	case *ast.CallExpr:
+		if subset.IsLen(x, e.uses) {
+			base, err := e.expr(x.Args[0])
+			if err != nil {
+				return operand{}, err
+			}
+			return e.integer(big.NewInt(e.length(base))), nil
+		}
 		values, err := e.call(x)
 		if err != nil {
 			return operand{}, err
@@ -313,22 +360,21 @@ func (e evaluator) expr(expr ast.Expr) (operand, error) {
 		}
 		return values[0], nil
 	case *ast.Ident, *ast.SelectorExpr:
+		if subset.IsNil(x, e.uses) {
+			return operand{kind: subset.Reference}, nil
+		}
 		place, obj := subset.Resolve(x, e.uses)
 		if v, ok := e.vars[place]; ok {
 			return v, nil
 		}
-		if e.info != nil {
-			if place.Root != nil {
+		if place.Root != nil {
+			if e.info != nil {
 				return e.read(place, e.info.TypeOf(x))
 			}
-			if sel, ok := x.(*ast.SelectorExpr); ok {
-				base, err := e.expr(sel.X)
-				if err != nil {
-					return operand{}, err
-				}
-				i := e.info.Selections[sel].Index()[0]
-				return base.fields[i], nil
-			}
+			return e.read(place, e.types[x])
+		}
+		if sel, ok := x.(*ast.SelectorExpr); ok && obj == nil {
+			return e.selection(sel)
 		}
 		if obj != nil && e.info == nil {
 			return e.constant(obj.Val())
@@ -381,6 +427,8 @@ func (e evaluator) expr(expr ast.Expr) (operand, error) {
 		case token.EQL, token.NEQ:
 			equal := a.b == b.b
 			switch a.kind {
+			case subset.Reference:
+				equal = a.ref == b.ref
 			case types.Int:
 				equal = a.n.Cmp(b.n) == 0
 			case types.String:

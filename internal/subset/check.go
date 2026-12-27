@@ -153,6 +153,10 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 					declare(id)
 				case id != nil && id.Name == "_":
 				default:
+					if p, _ := Resolve(x, info.Uses); p.Root == nil {
+						issue = reject(x.Pos(), "запись через указатель или индекс не поддерживается")
+						return false
+					}
 					ast.Inspect(x, visit)
 				}
 				if issue != nil {
@@ -197,7 +201,7 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 			return false
 		case *ast.SelectorExpr:
 			if sel := info.Selections[n]; sel != nil {
-				if sel.Kind() != types.FieldVal || sel.Indirect() || len(sel.Index()) != 1 || sel.Obj() != info.Uses[n.Sel] {
+				if sel.Kind() != types.FieldVal || len(sel.Index()) != 1 || sel.Obj() != info.Uses[n.Sel] {
 					issue = reject(n.Sel.Pos(), "нужно прямое поле структуры")
 					return false
 				}
@@ -212,12 +216,20 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 		case *ast.Ident:
 			obj := info.Uses[n]
 			c, _ := obj.(*types.Const)
-			if !locals[obj] && (c == nil || Kind(c.Type()) == types.Invalid) {
+			if !IsNil(n, info.Uses) && !locals[obj] && (c == nil || Kind(c.Type()) == types.Invalid) {
 				issue = reject(n.Pos(), "недопустимое имя "+n.Name)
 			}
 		case *ast.BasicLit:
 			if n.Kind != token.STRING && (n.Kind != token.INT || !decimal.MatchString(n.Value)) {
 				issue = reject(n.Pos(), "нужно десятичное целое без разделителей и ведущих нулей")
+			}
+		case *ast.StarExpr:
+			if _, ok := info.TypeOf(n.X).Underlying().(*types.Pointer); !ok {
+				issue = reject(n.Pos(), "нужен указатель")
+			}
+		case *ast.IndexExpr:
+			if _, ok := info.TypeOf(n.X).Underlying().(*types.Slice); !ok || Kind(info.TypeOf(n.Index)) != types.Int {
+				issue = reject(n.Pos(), "нужен срез с индексом int")
 			}
 		case *ast.UnaryExpr:
 			if n.Op != token.SUB && n.Op != token.NOT {
@@ -230,7 +242,9 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 					issue = reject(n.OpPos, "оператор "+n.Op.String()+" допустим только для int")
 				}
 			case token.EQL, token.NEQ:
-				if t := info.TypeOf(n.X); t != nil {
+				if (IsReference(info.TypeOf(n.X)) || IsReference(info.TypeOf(n.Y))) && !IsNil(n.X, info.Uses) && !IsNil(n.Y, info.Uses) {
+					issue = reject(n.OpPos, "допустимо только сравнение с nil")
+				} else if t := info.TypeOf(n.X); t != nil {
 					if _, ok := t.Underlying().(*types.Struct); ok {
 						issue = reject(n.OpPos, "сравнение структур не поддерживается")
 					}
@@ -244,6 +258,18 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 				issue = reject(n.Pos(), "нужен прямой вызов функции")
 			}
 		case *ast.CallExpr:
+			if IsLen(n, info.Uses) {
+				if len(n.Args) != 1 {
+					issue = reject(n.Pos(), "нужен один срез")
+					return false
+				}
+				if _, ok := info.TypeOf(n.Args[0]).Underlying().(*types.Slice); !ok {
+					issue = reject(n.Pos(), "len поддерживается только для среза")
+					return false
+				}
+				ast.Inspect(n.Args[0], visit)
+				return false
+			}
 			id, _ := ast.Unparen(n.Fun).(*ast.Ident)
 			callee, _ := info.Uses[id].(*types.Func)
 			if callee == nil || callee.Pkg() != info.Defs[fn.Name].Pkg() || n.Ellipsis.IsValid() {

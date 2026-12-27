@@ -41,7 +41,7 @@ func Parse(text string, start token.Pos, fset *token.FileSet) (ast.Expr, error) 
 			break
 		}
 		switch tok {
-		case token.IDENT, token.PERIOD, token.STRING, token.LPAREN, token.RPAREN, token.NOT,
+		case token.LBRACK, token.RBRACK, token.MUL, token.IDENT, token.PERIOD, token.STRING, token.LPAREN, token.RPAREN, token.NOT,
 			token.ADD, token.SUB, token.LSS, token.LEQ, token.GTR, token.GEQ, token.EQL, token.NEQ, token.LAND, token.LOR:
 			continue
 		case token.COMMENT:
@@ -86,10 +86,23 @@ func Parse(text string, start token.Pos, fset *token.FileSet) (ast.Expr, error) 
 				return nil, invalid(int(n.OpPos-base), "unexpected unary "+n.Op.String())
 			}
 			n.OpPos += delta
+		case *ast.StarExpr:
+			n.Star += delta
+		case *ast.IndexExpr:
+			n.Lbrack += delta
+			n.Rbrack += delta
 		case *ast.BinaryExpr:
+			if n.Op == token.MUL {
+				return nil, invalid(int(n.OpPos-base), "unexpected token *")
+			}
 			n.OpPos += delta
 		case *ast.CallExpr:
-			return nil, invalid(int(n.Lparen-base), "calls are not allowed")
+			id, ok := ast.Unparen(n.Fun).(*ast.Ident)
+			if !ok || id.Name != "len" || len(n.Args) != 1 {
+				return nil, invalid(int(n.Lparen-base), "only len(slice) is allowed")
+			}
+			n.Lparen += delta
+			n.Rparen += delta
 		default:
 			return nil, invalid(int(n.Pos()-base), "unsupported expression")
 		}

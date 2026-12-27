@@ -21,6 +21,40 @@ func (p Place) Field(field *types.Var) Place {
 type Leaf struct {
 	Place Place
 	Kind  types.BasicKind
+	Ref   types.Type // pointer or slice if Kind == Reference
+}
+
+// Reference is an internal scalar handle. Zero denotes nil. Nonzero
+// handles name immutable sources and may never be compared as addresses.
+const Reference = types.UntypedNil
+
+func IsReference(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	switch t.Underlying().(type) {
+	case *types.Pointer, *types.Slice:
+		return true
+	}
+	return false
+}
+
+func IsNil(x ast.Expr, uses map[*ast.Ident]types.Object) bool {
+	id, ok := ast.Unparen(x).(*ast.Ident)
+	return ok && uses[id] == types.Universe.Lookup("nil")
+}
+
+func IsLen(x *ast.CallExpr, uses map[*ast.Ident]types.Object) bool {
+	id, ok := ast.Unparen(x.Fun).(*ast.Ident)
+	return ok && uses[id] == types.Universe.Lookup("len")
+}
+
+// A direct storage path can only continue through a value field.
+func receiverName(x ast.Expr) *ast.Ident {
+	if sel, ok := ast.Unparen(x).(*ast.SelectorExpr); ok {
+		return sel.Sel
+	}
+	return ast.Unparen(x).(*ast.Ident)
 }
 
 // Resolve reads a checked identifier or selector using its own tree's bindings.
@@ -40,7 +74,7 @@ func Resolve(x ast.Expr, uses map[*ast.Ident]types.Object) (Place, *types.Const)
 			return Place{}, obj
 		case *types.Var:
 			base, _ := Resolve(n.X, uses)
-			if base.Root != nil {
+			if base.Root != nil && !IsReference(uses[receiverName(n.X)].Type()) {
 				return base.Field(obj), nil
 			}
 		}
@@ -86,7 +120,7 @@ type layout struct {
 	leaves           []Leaf
 }
 
-const unsupportedType = "нужны int, bool, string, определённые на них типы или именованные структуры"
+const unsupportedType = "нужны int, bool, string, определённые на них типы, структуры, указатели или срезы поддерживаемых значений"
 
 func (l *layout) add(p Place, t types.Type, depth int) string {
 	l.nodes++
@@ -95,7 +129,7 @@ func (l *layout) add(p Place, t types.Type, depth int) string {
 		return "превышен лимит развёртывания структуры"
 	}
 	if k := Kind(t); k != types.Invalid {
-		l.leaves = append(l.leaves, Leaf{p, k})
+		l.leaves = append(l.leaves, Leaf{Place: p, Kind: k})
 		return ""
 	}
 	// A named structure may contain inline structures. Such a field
@@ -105,9 +139,33 @@ func (l *layout) add(p Place, t types.Type, depth int) string {
 		if x.TypeParams().Len() != 0 {
 			return unsupportedType
 		}
-	case *types.Struct:
+	case *types.Struct, *types.Pointer, *types.Slice:
 	default:
 		return unsupportedType
+	}
+	if IsReference(t) {
+		// Validate the entire target under the same expansion budget. Cycles
+		// exceed maxDepth. Slice elements must still be pure value records.
+		offset := len(l.leaves)
+		var elem types.Type
+		slice, isSlice := t.Underlying().(*types.Slice)
+		if isSlice {
+			elem = slice.Elem()
+		} else {
+			elem = t.Underlying().(*types.Pointer).Elem()
+		}
+		if reason := l.add(p, elem, depth+1); reason != "" {
+			return reason
+		}
+		if isSlice {
+			for _, leaf := range l.leaves[offset:] {
+				if leaf.Kind == Reference {
+					return "ссылки в элементах среза не поддерживаются"
+				}
+			}
+		}
+		l.leaves = append(l.leaves[:offset], Leaf{Place: p, Kind: Reference, Ref: t})
+		return ""
 	}
 	fields, ok := t.Underlying().(*types.Struct)
 	if !ok {

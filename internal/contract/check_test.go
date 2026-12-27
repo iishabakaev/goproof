@@ -140,3 +140,33 @@ func TestCheckInvalid(t *testing.T) {
 		})
 	}
 }
+
+func TestReadTypes(t *testing.T) {
+	sig := signature(t, "(s []int, p *int, x int)(r bool)")
+	for _, text := range []string{"s==nil", "nil!=p", "nil!=(s) && x<len(s)", "r==(s[x]==*p)", "(len)(s)>0", "len(s)+1>9223372036854775808"} {
+		start, fs := source(t, text)
+		x, err := Parse(text, start, fs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := Check(x, Ensures, sig, fs)
+		if err != nil {
+			t.Fatal(text, err)
+		}
+		for node := range ast.Preorder(c.Expr) {
+			if id, ok := node.(*ast.Ident); ok && (id.Name == "nil" || id.Name == "len") && c.Uses[id] != types.Universe.Lookup(id.Name) {
+				t.Fatal(c.Uses)
+			}
+		}
+	}
+	for _, text := range []string{"len(x)>0", "len(p)>0", "len(nil)>0", "nil==nil", "nil==x", "p==p", "s!=s", "s==p", "!p", "nil", "s[p]==0", "x[0]==0", "s[false]==0", "p[1]==0", "*s==0", "*x==0", "*nil==0", "x*1==0", "len()==0", "len(s,x)==0", "len(s... )>0", "s[:]==nil", "cap(s)>0"} {
+		start, fs := source(t, text)
+		x, err := Parse(text, start, fs)
+		if err == nil {
+			_, err = Check(x, Ensures, sig, fs)
+		}
+		if e, ok := err.(*Invalid); !ok || e.Pos.Line != 3 {
+			t.Fatal(text, err)
+		}
+	}
+}

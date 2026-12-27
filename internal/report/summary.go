@@ -113,7 +113,7 @@ func (f *Function) summarize() {
 	}
 
 	for i, g := range f.Goals {
-		// Check emits exactly one goal per ensures in source order.
+		// Check emits exactly one goal per ensures or safe in source order.
 		if i < len(source.Goals) && g.Key != source.Goals[i].Key {
 			f.Errors = append(f.Errors, fmt.Errorf("unexpected goal at index %d", i))
 		}

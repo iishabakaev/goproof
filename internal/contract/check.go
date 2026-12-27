@@ -14,15 +14,18 @@ type Directive string
 const (
 	Requires Directive = "requires"
 	Ensures  Directive = "ensures"
+	Safe     Directive = "safe"
 )
 
 // Condition retains the original Parse tree. Types records the contract
 // kind of scalar expressions (Int is mathematical, without machine bounds).
-// Uses records signature variables, direct fields, imports and constants.
+// GoTypes retains receiver and element types. Uses records signature
+// variables, direct fields, imports, constants and predeclared objects.
 type Condition struct {
 	Directive Directive
 	Expr      ast.Expr
 	Types     map[ast.Expr]types.BasicKind
+	GoTypes   map[ast.Expr]types.Type
 	Uses      map[*ast.Ident]types.Object
 }
 
@@ -40,8 +43,9 @@ func CheckInScope(expr ast.Expr, d Directive, sig *types.Signature, fset *token.
 		scope: scope,
 		Condition: Condition{
 			Directive: d, Expr: expr,
-			Types: make(map[ast.Expr]types.BasicKind),
-			Uses:  make(map[*ast.Ident]types.Object),
+			Types:   make(map[ast.Expr]types.BasicKind),
+			GoTypes: make(map[ast.Expr]types.Type),
+			Uses:    make(map[*ast.Ident]types.Object),
 		},
 		fset:    fset,
 		names:   make(map[string]*types.Var),
@@ -97,7 +101,7 @@ func (c *checker) lookup(id *ast.Ident) (types.Object, error) {
 		switch obj.(type) {
 		case nil:
 			return nil, c.invalid(id, "unknown name %q", id.Name)
-		case *types.Const, *types.PkgName:
+		case *types.Const, *types.PkgName, *types.Nil:
 		default:
 			return nil, c.invalid(id, "%q is not a constant", id.Name)
 		}
@@ -125,6 +129,8 @@ func (c *checker) selector(n *ast.SelectorExpr) (types.Type, error) {
 			return constant.Type(), nil
 		}
 		t = obj.Type()
+		c.GoTypes[id] = t
+		c.Types[id] = subset.Kind(t)
 	} else {
 		var err error
 		t, err = c.expr(n.X)
@@ -132,9 +138,9 @@ func (c *checker) selector(n *ast.SelectorExpr) (types.Type, error) {
 			return nil, err
 		}
 	}
-	obj, index, indirect := types.LookupFieldOrMethod(t, false, c.pkg, n.Sel.Name)
+	obj, index, _ := types.LookupFieldOrMethod(t, false, c.pkg, n.Sel.Name)
 	field, ok := obj.(*types.Var)
-	if !ok || !field.IsField() || len(index) != 1 || indirect || n.Sel.Name == "_" {
+	if !ok || !field.IsField() || len(index) != 1 || n.Sel.Name == "_" {
 		return nil, c.invalid(n.Sel, "unknown or inaccessible field %q", n.Sel.Name)
 	}
 	c.Uses[n.Sel] = field
@@ -155,11 +161,19 @@ func (c *checker) expect(e ast.Expr, want types.BasicKind) (types.Type, error) {
 	if want != types.Invalid && want != k {
 		return nil, c.invalid(e, "expected %s, got %s", types.Typ[want], types.Typ[k])
 	}
-	c.Types[e] = k
 	return t, nil
 }
 
 func (c *checker) expr(e ast.Expr) (types.Type, error) {
+	t, err := c.check(e)
+	if err == nil {
+		c.GoTypes[e] = t
+		c.Types[e] = subset.Kind(t)
+	}
+	return t, err
+}
+
+func (c *checker) check(e ast.Expr) (types.Type, error) {
 	switch n := e.(type) {
 	case *ast.BasicLit:
 		if n.Kind == token.STRING {
@@ -178,11 +192,48 @@ func (c *checker) expr(e ast.Expr) (types.Type, error) {
 	case *ast.SelectorExpr:
 		return c.selector(n)
 	case *ast.ParenExpr:
-		t, err := c.expr(n.X)
-		if err == nil {
-			c.Types[n.X] = subset.Kind(t)
+		return c.expr(n.X)
+	case *ast.CallExpr:
+		id, ok := ast.Unparen(n.Fun).(*ast.Ident)
+		if !ok || len(n.Args) != 1 || id.Name != "len" || c.names[id.Name] != nil || c.results[id.Name] != nil {
+			return nil, c.invalid(n, "expected built-in len with one slice")
 		}
-		return t, err
+		_, obj := c.scope.LookupParent(id.Name, token.NoPos)
+		if obj != types.Universe.Lookup("len") {
+			return nil, c.invalid(id, "expected built-in len")
+		}
+		c.Uses[id] = obj
+		t, err := c.expr(n.Args[0])
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := t.Underlying().(*types.Slice); !ok {
+			return nil, c.invalid(n.Args[0], "expected a slice")
+		}
+		return types.Typ[types.Int], nil
+	case *ast.StarExpr:
+		t, err := c.expr(n.X)
+		if err != nil {
+			return nil, err
+		}
+		ptr, ok := t.Underlying().(*types.Pointer)
+		if !ok {
+			return nil, c.invalid(n, "expected a pointer")
+		}
+		return ptr.Elem(), nil
+	case *ast.IndexExpr:
+		t, err := c.expr(n.X)
+		if err != nil {
+			return nil, err
+		}
+		s, ok := t.Underlying().(*types.Slice)
+		if !ok {
+			return nil, c.invalid(n.X, "expected a slice")
+		}
+		if _, err := c.expect(n.Index, types.Int); err != nil {
+			return nil, err
+		}
+		return s.Elem(), nil
 	case *ast.UnaryExpr:
 		k := types.Int
 		if n.Op == token.NOT {
@@ -197,6 +248,33 @@ func (c *checker) expr(e ast.Expr) (types.Type, error) {
 			operand = types.Bool
 		case token.EQL, token.NEQ:
 			operand = types.Invalid
+			// Only the predeclared object enables reference comparison. A
+			// parameter or constant named nil still follows scalar typing.
+			for _, side := range []ast.Expr{n.X, n.Y} {
+				id, ok := ast.Unparen(side).(*ast.Ident)
+				if !ok || id.Name != "nil" {
+					continue
+				}
+				t, err := c.expr(side)
+				if err != nil {
+					return nil, err
+				}
+				if t != types.Typ[types.UntypedNil] || !subset.IsNil(side, c.Uses) {
+					continue
+				}
+				other := n.X
+				if side == other {
+					other = n.Y
+				}
+				ref, err := c.expr(other)
+				if err != nil {
+					return nil, err
+				}
+				if !subset.IsReference(ref) {
+					return nil, c.invalid(other, "expected a pointer or slice for comparison with nil")
+				}
+				return types.Typ[types.UntypedBool], nil
+			}
 		default:
 			return nil, c.invalid(n, "unsupported operator %s", n.Op)
 		}

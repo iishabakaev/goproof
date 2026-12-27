@@ -97,7 +97,7 @@ func Text(s Summary, run Run) string {
 			}
 			for _, g := range src.Goals {
 				if !seen[g.Key] {
-					add(pkg.Path, g.Position, "%s: Error %s ensures %s: missing result", g.Position, name, g.Directive.Expr)
+					add(pkg.Path, g.Position, "%s: Error %s %s: missing result", g.Position, name, g.Label())
 				}
 			}
 		}
@@ -154,7 +154,7 @@ func goalText(f Function, g verify.Goal, name string) string {
 			reason = errors.New(f.Function.Diagnostics[0].Message)
 		}
 	}
-	fmt.Fprintf(&out, "%s: %s %s ensures %s", g.Position, outcome(string(g.Status), reason), name, g.Directive.Expr)
+	fmt.Fprintf(&out, "%s: %s %s %s", g.Position, outcome(string(g.Status), reason), name, g.Label())
 	if g.Status == verify.Unknown {
 		out.WriteString(" (open)")
 		if reason == nil || reason.Error() == "" {
@@ -169,7 +169,11 @@ func goalText(f Function, g verify.Goal, name string) string {
 		details = append(details, entry{pos: i.ReturnPos, text: fmt.Sprintf("  %s: %s: %v", i.ReturnPos, outcome(string(i.Status), i.Reason), i.Reason)})
 	}
 	for _, w := range g.Witnesses {
-		details = append(details, entry{pos: w.ReturnPos, text: witnessText(f, name, w)})
+		pos := w.ReturnPos
+		if w.Failure != nil {
+			pos = w.Failure.Position
+		}
+		details = append(details, entry{pos: pos, text: witnessText(f, name, w)})
 	}
 	slices.SortFunc(details, compareEntry)
 	for _, d := range details {
@@ -181,7 +185,11 @@ func goalText(f Function, g verify.Goal, name string) string {
 
 func witnessText(f Function, name string, w *witness.Witness) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "  %s: Violated %s\n    %s: %s\n", w.ReturnPos, name, w.ConditionPos, w.Condition)
+	if w.Failure != nil {
+		fmt.Fprintf(&out, "  %s: Violated %s (%s): %s\n    %s: %s\n", w.Failure.Position, name, w.Failure.Phase, &w.Failure.Access, w.ConditionPos, w.Label())
+	} else {
+		fmt.Fprintf(&out, "  %s: Violated %s\n    %s: %s\n", w.ReturnPos, name, w.ConditionPos, w.Condition)
+	}
 	values := make(map[string]witness.Input, len(w.Inputs))
 	for _, i := range w.Inputs {
 		values[i.Name] = i
@@ -203,6 +211,12 @@ func witnessText(f Function, name string, w *witness.Witness) string {
 				break
 			}
 		}
+	}
+	if w.Failure != nil {
+		if !w.ReturnPos.IsValid() {
+			return strings.TrimSuffix(out.String(), "\n")
+		}
+		fmt.Fprintf(&out, "    return %s\n", w.ReturnPos)
 	}
 	out.WriteString("    " + w.ResultText())
 	return out.String()

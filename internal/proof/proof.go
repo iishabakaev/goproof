@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/iishabakaev/goproof/internal/directive"
 	"github.com/iishabakaev/goproof/internal/formula"
 	"github.com/iishabakaev/goproof/internal/paths"
 	"github.com/iishabakaev/goproof/internal/solver"
@@ -20,6 +21,8 @@ import (
 type Kind string
 
 const (
+	Defined          Kind = "defined preconditions"
+	Safety           Kind = "body safety"
 	Preconditions    Kind = "preconditions"
 	CallPrecondition Kind = "call precondition"
 	Coverage         Kind = "coverage"
@@ -27,13 +30,13 @@ const (
 )
 
 // Query identifies the obligation independently of its SMT-LIB encoding.
-// Goal, PathIndex and Variables are set only for Violation.
+// Defined and Safety do not bind outputs. Violation always has a return.
 type Query struct {
 	Kind      Kind
 	Goal      targets.Key
 	PathIndex int // zero-based, in paths.Walk order
 	Formula   string
-	Variables []solver.Variable // read-only, input leaves in declaration order then all output leaves
+	Variables []solver.Variable // read-only, input snapshot, optional results and read observations
 }
 
 // Solve must observe the supplied context and use solver.Query's response
@@ -53,7 +56,8 @@ const (
 type Result struct {
 	Status     Status
 	Reason     error  // why checking stopped before completion
-	Version    string // solver metadata from the preconditions query
+	Version    string // solver metadata from the first query
+	observed   bool
 	Parameters []string
 	Evidence   Evidence // empty unless every pair closed and shutdown succeeded
 }
@@ -156,12 +160,12 @@ func (d Dependencies) check(ctx context.Context, f targets.Function, solve Solve
 		closed = closed && p.Status == Closed
 		visit(p)
 	}
-	base := e.Header + "(assert " + e.P + ")\n"
+	base := e.Header
 	if solve != nil {
 		result = checkQueries(ctx, f, e, base, solve, emit, walk)
 	} else {
-		// Input bounds and preconditions are common to every obligation.
-		// Keep them outside push/pop, with a scope for each query.
+		// Only input bounds are shared. Requires must be checked for
+		// definedness before their truth can be asserted.
 		err = solver.WithSession(ctx, base, func(s *solver.Session) {
 			result = checkQueries(ctx, f, e, "", func(_ context.Context, q Query) (solver.Result, error) {
 				return s.Query(q.Formula, q.Variables)
@@ -193,7 +197,35 @@ func (d Dependencies) check(ctx context.Context, f targets.Function, solve Solve
 
 func checkQueries(ctx context.Context, f targets.Function, e *formula.Encoder, base string, solve Solve, visit func(Pair), walk walkFunc) Result {
 	var result Result
-	a, err := result.query(ctx, solve, Query{Kind: Preconditions, Formula: base})
+	domain, err := formula.Constraints(ctx, e.Requires)
+	if err != nil {
+		return result.stop(err)
+	}
+	if e.Undefined != "" {
+		m := layout(e, Defined, e.Requires)
+		a, err := m.query(ctx, &result, solve, Query{Kind: Defined, Formula: base + domain + "(assert " + e.Undefined + ")\n"})
+		if err != nil {
+			return result.stop(err)
+		}
+		switch a.Status {
+		case solver.Unknown:
+			result.Status, result.Reason = Unknown, fmt.Errorf("defined preconditions: %s", a.Reason)
+			return result
+		case solver.Sat:
+			c, err := m.candidate(ctx, Pair{}, a.Values)
+			if err != nil {
+				return result.stop(err)
+			}
+			failure, err := witness.CheckRequires(ctx, f, *c)
+			if err != nil {
+				return result.stop(err)
+			}
+			result.Status, result.Reason = Invalid, failure
+			return result
+		}
+	}
+	assume := "(assert " + e.P + ")\n"
+	a, err := result.query(ctx, solve, Query{Kind: Preconditions, Formula: base + domain + assume})
 	if err != nil {
 		return result.stop(err)
 	}
@@ -206,8 +238,12 @@ func checkQueries(ctx context.Context, f targets.Function, e *formula.Encoder, b
 		return result
 	}
 
-	e.CheckCall = func(x *ast.CallExpr, r targets.Condition, predicate string) error {
-		a, err := result.query(ctx, solve, Query{Kind: CallPrecondition, Formula: base + "(assert " + predicate + ")\n"})
+	e.CheckCall = func(x *ast.CallExpr, r targets.Condition, predicate string, t formula.Trace) error {
+		reads, err := formula.Constraints(ctx, e.Requires, t)
+		if err != nil {
+			return err
+		}
+		a, err := result.query(ctx, solve, Query{Kind: CallPrecondition, Formula: base + reads + assume + "(assert " + predicate + ")\n"})
 		if err == nil && a.Status == solver.Unsat {
 			return nil
 		}
@@ -227,8 +263,17 @@ func checkQueries(ctx context.Context, f targets.Function, e *formula.Encoder, b
 	if err != nil {
 		return result.stop(err)
 	}
-	// A model of P and not (G_1 or ... or G_n) is a missing execution.
-	coverage := base + "(assert (not " + covered + "))\n"
+	// A panic before a branch belongs to its reached prefix. Include
+	// those prefixes alongside normal exits, consistently across paths.
+	traces := []formula.Trace{e.Requires}
+	for _, x := range exits {
+		traces = append(traces, x.Trace)
+	}
+	reads, err := formula.Constraints(ctx, traces...)
+	if err != nil {
+		return result.stop(err)
+	}
+	coverage := base + reads + assume + "(assert (not " + covered + "))\n"
 	a, err = result.query(ctx, solve, Query{Kind: Coverage, Formula: coverage})
 	if err != nil {
 		return result.stop(err)
@@ -241,30 +286,76 @@ func checkQueries(ctx context.Context, f targets.Function, e *formula.Encoder, b
 		return result
 	}
 
-	vars := variables(e)
+	// Body safety is common to all goals. Do not bind a future result
+	// or require the rest of the path in order to witness a panic.
+	for i := range exits {
+		x := &exits[i]
+		if x.Failure == "" {
+			continue
+		}
+		reads, err := formula.Constraints(ctx, e.Requires, x.Trace)
+		if err != nil {
+			return result.stop(err)
+		}
+		m := layout(e, Safety, e.Requires, x.Trace)
+		a, err := m.query(ctx, &result, solve, Query{Kind: Safety, PathIndex: i, Formula: base + reads + assume + "(assert " + x.Failure + ")\n"})
+		if err != nil {
+			return result.stop(err)
+		}
+		if a.Status == solver.Unknown {
+			x.open = a.Reason
+			if x.open == "" {
+				x.open = "unknown body safety"
+			}
+		}
+		if a.Status == solver.Sat {
+			x.fault, err = m.candidate(ctx, Pair{Path: x.path}, a.Values)
+			if err != nil {
+				return result.stop(err)
+			}
+		}
+	}
 	for j, goal := range f.Goals {
-		q, err := e.Goal(ctx, j)
+		q, post, err := e.Postcondition(ctx, j)
 		if err != nil {
 			return result.stop(err)
 		}
 		for i, x := range exits {
-			// Bind the outputs to this return only. No other goal is assumed.
-			script := base + x.bind + "(assert " + x.guard + ")\n(assert (not " + q + "))\n"
-			a, err := result.query(ctx, solve, Query{Kind: Violation, Goal: goal.Key, PathIndex: i, Formula: script, Variables: vars})
-			if err != nil {
-				return result.stop(err)
-			}
 			pair := Pair{Goal: goal.Key, Path: x.path, PathIndex: i, PathCount: len(exits)}
-			switch a.Status {
-			case solver.Unsat:
+			switch {
+			case x.fault != nil:
+				c := *x.fault
+				c.Goal = goal.Key
+				pair.Status, pair.Candidate = Candidate, &c
+			case x.open != "":
+				pair.Status, pair.Reason = Open, x.open
+			case goal.Directive.Kind == directive.Safe:
+				// Coverage and body safety discharge safe without an output claim.
 				pair.Status = Closed
-			case solver.Unknown:
-				pair.Status, pair.Reason = Open, a.Reason
-			case solver.Sat:
-				pair.Status = Candidate
-				pair.Candidate, err = candidate(ctx, pair, e, a.Values)
+			default:
+				// The target may read the original inputs and this path's real
+				// outputs. Other goals and paths contribute no assumptions.
+				body, err := formula.Constraints(ctx, e.Requires, x.Trace.After(assume), post.After(x.Bind))
 				if err != nil {
 					return result.stop(err)
+				}
+				script := base + body + "(assert " + x.Guard + ")\n(assert (not " + q + "))\n"
+				m := layout(e, Violation, e.Requires, x.Trace, post)
+				a, err := m.query(ctx, &result, solve, Query{Kind: Violation, Goal: goal.Key, PathIndex: i, Formula: script})
+				if err != nil {
+					return result.stop(err)
+				}
+				switch a.Status {
+				case solver.Unsat:
+					pair.Status = Closed
+				case solver.Unknown:
+					pair.Status, pair.Reason = Open, a.Reason
+				case solver.Sat:
+					pair.Status = Candidate
+					pair.Candidate, err = m.candidate(ctx, pair, a.Values)
+					if err != nil {
+						return result.stop(err)
+					}
 				}
 			}
 			visit(pair)
@@ -282,7 +373,8 @@ func (r *Result) query(ctx context.Context, solve Solve, q Query) (solver.Result
 		return solver.Result{}, err
 	}
 	a, err := solve(ctx, q)
-	if q.Kind == Preconditions {
+	if !r.observed {
+		r.observed = true
 		r.Version, r.Parameters = a.Version, slices.Clone(a.Parameters)
 	}
 	if cause := ctx.Err(); cause != nil {
@@ -317,16 +409,20 @@ func (e *PathLimitError) Error() string {
 func (r Result) stop(err error) Result {
 	r.Status, r.Reason = Error, err
 	var limit *PathLimitError
+	var readLimit *formula.ReadLimitError
 	var call *targets.CallError
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.As(err, &limit) || errors.As(err, &call) && call.Cause == nil {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, witness.ErrSliceSize) || errors.As(err, &limit) || errors.As(err, &readLimit) || errors.As(err, &call) && call.Cause == nil {
 		r.Status = Unknown
 	}
 	return r
 }
 
 type exit struct {
-	path        paths.Path
-	guard, bind string
+	path paths.Path
+	formula.Execution
+	fault *witness.Candidate
+	open  string
 }
 
 func encodePaths(ctx context.Context, f targets.Function, e *formula.Encoder, walk walkFunc) ([]exit, string, error) {
@@ -339,12 +435,15 @@ func encodePaths(ctx context.Context, f targets.Function, e *formula.Encoder, wa
 			}
 			return &PathLimitError{Limit: pathLimit, Attempted: len(exits) + 1}
 		}
-		g, bind, err := e.Path(ctx, p)
+		x, err := e.Execute(ctx, p)
 		if err != nil {
 			return err
 		}
-		exits = append(exits, exit{p, g, bind})
-		guards = append(guards, g)
+		exits = append(exits, exit{path: p, Execution: x})
+		guards = append(guards, x.Guard)
+		if x.Failure != "" {
+			guards = append(guards, x.Failure)
+		}
 		return nil
 	})
 	if err != nil {

@@ -133,7 +133,17 @@ func typedFunction(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 		}
 		index := 0
 		for _, field := range fields.List {
-			switch t := ast.Unparen(field.Type).(type) {
+			typ := ast.Unparen(field.Type)
+			for {
+				if ptr, ok := typ.(*ast.StarExpr); ok {
+					typ = ast.Unparen(ptr.X)
+				} else if sl, ok := typ.(*ast.ArrayType); ok && sl.Len == nil {
+					typ = ast.Unparen(sl.Elt)
+				} else {
+					break
+				}
+			}
+			switch t := typ.(type) {
 			case *ast.Ident:
 				if info.Uses[t] == nil {
 					return false
@@ -187,6 +197,17 @@ func typedFunction(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 			}
 			obj := info.Uses[id]
 			ok = ok && obj != nil && obj.Name() == id.Name
+			if obj == types.Universe.Lookup("len") {
+				ok = ok && info.Types[id].IsBuiltin() && len(x.Args) == 1 && typed(x, false) && typed(x.Args[0], false)
+				if !ok {
+					return false
+				}
+				if _, slice := info.TypeOf(x.Args[0]).Underlying().(*types.Slice); slice {
+					ok = !constant(x) && types.Identical(info.TypeOf(x), types.Typ[types.Int])
+					return ok
+				}
+				return false
+			}
 			f, direct := obj.(*types.Func)
 			if !direct || f.Pkg() != pass.Pkg {
 				return false
@@ -258,6 +279,31 @@ func typedFunction(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 				ast.Inspect(elt, visit)
 			}
 			return false
+		case *ast.StarExpr:
+			ok = ok && typed(x, false)
+			if ok && !info.Types[x].IsType() {
+				t := info.TypeOf(x.X)
+				if t == nil {
+					ok = false
+					return false
+				}
+				if p, ptr := t.Underlying().(*types.Pointer); ptr {
+					ok = ok && !constant(x) && types.Identical(info.TypeOf(x), p.Elem())
+				}
+			}
+		case *ast.ArrayType:
+			return ok && x.Len == nil
+		case *ast.IndexExpr:
+			t := info.TypeOf(x.X)
+			if t == nil {
+				ok = false
+				return false
+			}
+			if s, slice := t.Underlying().(*types.Slice); slice {
+				ok = ok && typed(x, false) && !constant(x) && types.Identical(info.TypeOf(x), s.Elem())
+				return ok
+			}
+			return false
 		case *ast.StructType:
 			for _, field := range x.Fields.List {
 				ast.Inspect(field.Type, visit)
@@ -281,7 +327,8 @@ func typedFunction(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 			return false
 		case *ast.Ident:
 			_, isConst := info.Uses[x].(*types.Const)
-			ok = ok && info.Uses[x] != nil && typed(x, isConst)
+			ok = ok && info.Uses[x] != nil && info.Uses[x].Name() == x.Name && typed(x, isConst)
+			ok = ok && subset.IsNil(x, info.Uses) == info.Types[x].IsNil()
 		case *ast.BasicLit:
 			ok = ok && typed(x, true)
 		case *ast.ParenExpr:

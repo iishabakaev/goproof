@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"go/token"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/iishabakaev/goproof/internal/proof"
@@ -27,7 +29,7 @@ type Result struct {
 	Budget     time.Duration
 	Version    string // solver version and parameters from the first query
 	Parameters []string
-	Goals      []Goal  // one per ensures, in source order
+	Goals      []Goal  // one per ensures or safe, in source order
 	StopReason error   // why proof.Check stopped early, even if all goals were settled
 	Errors     []error // all failures, even with no goals or a confirmed violation
 	evidence   proof.Evidence
@@ -94,7 +96,15 @@ func checkWith(ctx context.Context, f targets.Function, budget time.Duration, so
 			v := replay(ctx, f, *pair.Candidate, witness.Exact)
 			switch v.Status {
 			case witness.Violated:
-				g.Witnesses = append(g.Witnesses, v.Witness)
+				// A failed prefix can belong to both continuations of an
+				// unexecuted branch. Keep each distinct witness once.
+				w := v.Witness
+				duplicate := w.Failure != nil && w.Failure.Phase == "body" && slices.ContainsFunc(g.Witnesses, func(old *witness.Witness) bool {
+					return old.Failure != nil && *old.Failure == *w.Failure && slices.Equal(old.Path.Branches, w.Path.Branches) && reflect.DeepEqual(old.Inputs, w.Inputs)
+				})
+				if !duplicate {
+					g.Witnesses = append(g.Witnesses, w)
+				}
 				g.Status, g.Reason = Violated, nil
 			case witness.Error:
 				r.Errors = append(r.Errors, v.Reason)

@@ -283,3 +283,84 @@ func TestStateContractScope(t *testing.T) {
 		}
 	}
 }
+
+func TestReadBindings(t *testing.T) {
+	const body = `package p
+type V struct{Items []int; P *int}
+//proof:safe
+//proof:ensures r==(v!=nil && v.P!=nil && len(v.Items)>0 && *v.P==v.Items[0])
+func F(v *V)(r bool){return v!=nil && v.P!=nil && len(v.Items)>0 && *v.P==v.Items[0]}
+`
+	pass := virtualPass(t, "amd64", map[string]string{"p.go": body})
+	r, err := FromPass(pass)
+	if err != nil || len(r.Functions) != 1 {
+		t.Fatal(err, r)
+	}
+	f := r.Functions[0]
+	if f.Status != Ready || len(f.Calls()) != 0 || len(f.Goals) != 2 || f.ProofKey() != "" {
+		t.Fatal(f)
+	}
+	for node := range ast.Preorder(f.Decl.Body) {
+		bad := func() {
+			t.Helper()
+			if _, err := FromPass(pass); err == nil {
+				t.Errorf("accepted missing binding for %T at %v", node, pass.Fset.Position(node.Pos()))
+			}
+		}
+		if id, ok := node.(*ast.Ident); ok {
+			if v := pass.TypesInfo.Uses[id]; v != nil {
+				delete(pass.TypesInfo.Uses, id)
+				bad()
+				pass.TypesInfo.Uses[id] = v
+			}
+		}
+		if x, ok := node.(ast.Expr); ok {
+			if v, ok := pass.TypesInfo.Types[x]; ok {
+				delete(pass.TypesInfo.Types, x)
+				bad()
+				pass.TypesInfo.Types[x] = v
+			}
+		}
+	}
+	for _, tc := range []struct {
+		src    string
+		status Status
+	}{
+		{"//proof:ensures len(s)>0\nfunc F(s []int,len int)(r int){return len}", Invalid},
+		{"//proof:ensures p!=nil\nfunc F(p *int,nil int)(r int){return nil}", Invalid},
+		{"//proof:ensures r==nil+len\nfunc F(len,nil int)(r int){return len+nil}", Ready},
+		{"const nil = 7\n//proof:ensures r==nil\nfunc F()(r int){return nil}", Ready},
+		{"type Q struct{N int}\n//proof:ensures r==p.n\nfunc F(p *Q)(r int){return p.N}", Invalid},
+		{"type Q struct{N int}\n//proof:safe\nfunc F(p *Q)(r int){if false{p.N=1};return}", Unknown},
+		{"//proof:safe\nfunc F(s []int)(r int){if false{_ = append(s,1)};return}", Unknown},
+		{"//proof:safe\nfunc F(s []int)(r int){if false{_ = make([]int,1)};return}", Unknown},
+		{"//proof:safe\nfunc F(s []int)(r int){if false{_ = s[:]};return}", Unknown},
+		{"//proof:safe\nfunc F(p,q *int)(r bool){return p==q}", Unknown},
+		{"//proof:safe\nfunc F(p *int)(r bool){return nil!=p}", Ready},
+	} {
+		pass := virtualPass(t, "amd64", map[string]string{"p.go": "package p\n" + tc.src})
+		r, err := FromPass(pass)
+		if err != nil || len(r.Functions) != 1 || r.Functions[0].Status != tc.status {
+			t.Error(tc, err, r)
+		}
+	}
+}
+
+func TestReadInaccessibleField(t *testing.T) {
+	const prefix = "package p\r\nimport d \"example.org/path\"\r\n//line fake.go:12\r\n"
+	for _, expr := range []string{"вход.P.hidden", "вход.S[0].hidden", "(*вход.P).hidden"} {
+		before := "//proof:ensures r==" + strings.TrimSuffix(expr, "hidden")
+		cfg := fixture(t, map[string]string{
+			"path/p.go": "package d\ntype Row struct{hidden int}",
+			"p.go":      prefix + before + "hidden\r\nfunc F(вход Box)(r int){return}\r\ntype Box struct{P *d.Row; S []d.Row}",
+		})
+		r := Collect(loader.Load(t.Context(), cfg, "."))
+		if r.Incomplete() || len(r.Functions) != 1 || r.Functions[0].Status != Invalid {
+			t.Fatal(r)
+		}
+		d := r.Functions[0].Diagnostics[0]
+		if d.Position.Line != 4 || d.Position.Column != len(before)+1 || !strings.Contains(d.Message, "inaccessible field") {
+			t.Fatal(d)
+		}
+	}
+}

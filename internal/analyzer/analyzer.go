@@ -103,6 +103,10 @@ func diagnose(pass *analysis.Pass, summary report.Summary) {
 			if len(src.Requires) > 0 {
 				at = src.Requires[0].Directive.Pos
 			}
+			var undef *witness.Undefined
+			if errors.As(f.StopReason, &undef) {
+				at = pos(undef.Position)
+			}
 			reportAt(at, "Invalid %s: %v", name, f.StopReason)
 			continue
 		}
@@ -122,7 +126,7 @@ func diagnose(pass *analysis.Pass, summary report.Summary) {
 				})
 			case verify.Unknown:
 				at := issuePos(g.Reason, g.Directive.Pos)
-				reportAt(at, "%s %s ensures %s: %v", unknown(g.Reason), name, g.Directive.Expr, g.Reason)
+				reportAt(at, "%s %s %s: %v", unknown(g.Reason), name, g.Label(), g.Reason)
 			}
 		}
 		// A deadline can interrupt a later path after the last goal was refuted.
@@ -141,7 +145,7 @@ func unknown(reason error) string {
 
 func violation(name string, file loader.File, w *witness.Witness) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "Violated %s %s", name, w.Condition)
+	fmt.Fprintf(&out, "Violated %s %s", name, w.Label())
 	for _, input := range w.Inputs {
 		fmt.Fprintf(&out, " %s=%s", input.Name, input.Text())
 	}
@@ -156,6 +160,17 @@ func violation(name string, file loader.File, w *witness.Witness) string {
 		}
 		fmt.Fprintf(&out, " (%s)=%t", cond, b.Taken)
 	}
-	fmt.Fprintf(&out, " %s ensures %s return %s", w.ResultText(), w.ConditionPos, w.ReturnPos)
+	if w.Failure != nil {
+		kind := "ensures"
+		if w.Safe {
+			kind = "safe"
+		}
+		fmt.Fprintf(&out, " %s %s %s", kind, w.ConditionPos, w.Failure)
+		if w.ReturnPos.IsValid() {
+			fmt.Fprintf(&out, " %s return %s", w.ResultText(), w.ReturnPos)
+		}
+	} else {
+		fmt.Fprintf(&out, " %s ensures %s return %s", w.ResultText(), w.ConditionPos, w.ReturnPos)
+	}
 	return out.String()
 }
