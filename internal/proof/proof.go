@@ -14,6 +14,7 @@ import (
 	"github.com/iishabakaev/goproof/internal/formula"
 	"github.com/iishabakaev/goproof/internal/paths"
 	"github.com/iishabakaev/goproof/internal/solver"
+	"github.com/iishabakaev/goproof/internal/subset"
 	"github.com/iishabakaev/goproof/internal/targets"
 	"github.com/iishabakaev/goproof/internal/witness"
 )
@@ -23,6 +24,7 @@ type Kind string
 const (
 	Defined          Kind = "defined preconditions"
 	Safety           Kind = "body safety"
+	LocalLimit       Kind = "local slice obligation"
 	Preconditions    Kind = "preconditions"
 	CallPrecondition Kind = "call precondition"
 	Coverage         Kind = "coverage"
@@ -78,6 +80,7 @@ type Pair struct {
 	PathIndex, PathCount int
 	Status               PairStatus
 	Reason               string             // only for Open
+	Limit                *subset.Unknown    // position of an open local obligation
 	Candidate            *witness.Candidate // only for Candidate, still needs replay
 }
 
@@ -304,28 +307,49 @@ func checkQueries(ctx context.Context, f targets.Function, e *formula.Encoder, b
 	// or require the rest of the path in order to witness a panic.
 	for i := range exits {
 		x := &exits[i]
-		if x.Failure == "" {
+		if x.Failure == "" && len(x.Limits) == 0 {
 			continue
 		}
 		reads, err := formula.Constraints(ctx, e.Requires, x.Trace)
 		if err != nil {
 			return result.stop(err)
 		}
-		m := layout(e, Safety, e.Requires, x.Trace)
-		a, err := m.query(ctx, &result, solve, Query{Kind: Safety, PathIndex: i, Formula: base + reads + assume + "(assert " + x.Failure + ")\n"})
-		if err != nil {
-			return result.stop(err)
-		}
-		if a.Status == solver.Unknown {
-			x.open = a.Reason
-			if x.open == "" {
-				x.open = "unknown body safety"
-			}
-		}
-		if a.Status == solver.Sat {
-			x.fault, err = m.candidate(ctx, Pair{Path: x.path}, a.Values)
+		prefix := base + reads + assume
+		if x.Failure != "" {
+			m := layout(e, Safety, e.Requires, x.Trace)
+			a, err := m.query(ctx, &result, solve, Query{Kind: Safety, PathIndex: i, Formula: prefix + "(assert " + x.Failure + ")\n"})
 			if err != nil {
 				return result.stop(err)
+			}
+			switch a.Status {
+			case solver.Unknown:
+				x.open = a.Reason
+				if x.open == "" {
+					x.open = "unknown body safety"
+				}
+				continue
+			case solver.Sat:
+				x.fault, err = m.candidate(ctx, Pair{Path: x.path}, a.Values)
+				if err != nil {
+					return result.stop(err)
+				}
+				continue
+			}
+		}
+		// Excluded prefixes have no fabricated panic witness. Close each
+		// on the original input domain before using any continuation.
+		for _, limit := range x.Limits {
+			a, err := result.query(ctx, solve, Query{Kind: LocalLimit, PathIndex: i, Formula: prefix + "(assert " + limit.Open.Name + ")\n"})
+			if err != nil {
+				return result.stop(err)
+			}
+			if a.Status != solver.Unsat {
+				x.open = limit.Reason
+				if a.Status == solver.Unknown {
+					x.open += ": solver unknown: " + a.Reason
+				}
+				x.limit = &subset.Unknown{Position: f.Package.FileSet.PositionFor(limit.Pos, false), Reason: x.open}
+				break
 			}
 		}
 	}
@@ -342,7 +366,7 @@ func checkQueries(ctx context.Context, f targets.Function, e *formula.Encoder, b
 				c.Goal = goal.Key
 				pair.Status, pair.Candidate = Candidate, &c
 			case x.open != "":
-				pair.Status, pair.Reason = Open, x.open
+				pair.Status, pair.Reason, pair.Limit = Open, x.open, x.limit
 			case goal.Directive.Kind == directive.Safe:
 				// Coverage and body safety discharge safe without an output claim.
 				pair.Status = Closed
@@ -437,6 +461,7 @@ type exit struct {
 	formula.Execution
 	fault *witness.Candidate
 	open  string
+	limit *subset.Unknown
 }
 
 func encodePaths(ctx context.Context, f targets.Function, e *formula.Encoder, walk walkFunc) ([]exit, string, error) {
@@ -457,6 +482,9 @@ func encodePaths(ctx context.Context, f targets.Function, e *formula.Encoder, wa
 		guards = append(guards, x.Guard)
 		if x.Failure != "" {
 			guards = append(guards, x.Failure)
+		}
+		for _, limit := range x.Limits {
+			guards = append(guards, limit.Open.Name)
 		}
 		return nil
 	})

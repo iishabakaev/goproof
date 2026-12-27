@@ -91,7 +91,11 @@ func checkWith(ctx context.Context, f targets.Function, budget time.Duration, so
 		case proof.Closed:
 			closed++
 		case proof.Open:
-			g.issue(f, pair, Unknown, errors.New(pair.Reason))
+			if pair.Limit != nil {
+				g.issue(f, pair, Unknown, pair.Limit)
+			} else {
+				g.issue(f, pair, Unknown, errors.New(pair.Reason))
+			}
 		case proof.Candidate:
 			v := replay(ctx, f, *pair.Candidate, witness.Exact)
 			switch v.Status {
@@ -156,6 +160,9 @@ func checkWith(ctx context.Context, f targets.Function, budget time.Duration, so
 
 func (g *Goal) issue(f targets.Function, pair proof.Pair, status Status, reason error) {
 	pos := f.Package.FileSet.PositionFor(pair.Path.Return.Pos(), false)
+	if pair.Limit != nil {
+		pos = pair.Limit.Position
+	}
 	g.Issues = append(g.Issues, PathIssue{pair.PathIndex, pos, status, reason})
 	if g.Status == Unknown && (g.Reason == nil || status == Error) {
 		g.Status, g.Reason = status, reason

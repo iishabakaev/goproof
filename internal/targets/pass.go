@@ -188,8 +188,16 @@ func typedFunction(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 	var visit func(ast.Node) bool
 	visit = func(n ast.Node) bool {
 		switch x := n.(type) {
-		case *ast.BlockStmt, *ast.IfStmt, *ast.ReturnStmt, *ast.DeclStmt, *ast.ExprStmt:
+		case *ast.BlockStmt, *ast.IfStmt, *ast.ReturnStmt, *ast.DeclStmt, *ast.ExprStmt, *ast.ForStmt, *ast.IncDecStmt:
 			return ok
+		case *ast.RangeStmt:
+			id, _ := x.Key.(*ast.Ident)
+			if x.Tok == token.DEFINE && id != nil && x.Value == nil {
+				ok = ok && declared(id)
+				ast.Inspect(x.X, visit)
+				ast.Inspect(x.Body, visit)
+			}
+			return false
 		case *ast.CallExpr:
 			id, _ := ast.Unparen(x.Fun).(*ast.Ident)
 			if id == nil {
@@ -197,6 +205,11 @@ func typedFunction(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 			}
 			obj := info.Uses[id]
 			ok = ok && obj != nil && obj.Name() == id.Name
+			if obj == types.Universe.Lookup("make") {
+				ok = ok && info.Types[id].IsBuiltin() && typed(x, false) && !constant(x) &&
+					len(x.Args) >= 1 && info.Types[x.Args[0]].IsType() && types.Identical(info.TypeOf(x), info.TypeOf(x.Args[0]))
+				return ok
+			}
 			if obj == types.Universe.Lookup("len") {
 				ok = ok && info.Types[id].IsBuiltin() && len(x.Args) == 1 && typed(x, false) && typed(x.Args[0], false)
 				if !ok {

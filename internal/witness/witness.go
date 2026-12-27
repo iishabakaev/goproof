@@ -221,7 +221,7 @@ func Check(ctx context.Context, f targets.Function, c Candidate, model Model) Re
 	}
 	if err != nil {
 		status := Error
-		if model == Approximate || errors.Is(err, ErrSliceSize) {
+		if model == Approximate || errors.Is(err, ErrSliceSize) || errors.Is(err, concrete.ErrReplayLimit) {
 			status = Unknown
 		}
 		return Result{Status: status, Reason: err}
@@ -302,7 +302,7 @@ func (c Candidate) evaluate(ctx context.Context, f targets.Function, goal int) (
 	}
 	used := map[concrete.Element]bool{}
 	for _, a := range e.Reads {
-		if a.Index != "" && !a.Failed {
+		if a.Local == "" && a.Index != "" && !a.Failed {
 			i, err := strconv.ParseInt(a.Index, 10, 64)
 			if err != nil {
 				return e, err

@@ -252,6 +252,9 @@ func (e evaluator) exec(stmt ast.Stmt, out *Execution) error {
 	case *ast.AssignStmt:
 		out.Steps = append(out.Steps, s)
 		return e.assign(s.Lhs, s.Rhs)
+	case *ast.ForStmt, *ast.RangeStmt:
+		out.Steps = append(out.Steps, s)
+		return e.loop(s)
 	case *ast.ExprStmt:
 		out.Steps = append(out.Steps, s)
 		_, err := e.call(ast.Unparen(s.X).(*ast.CallExpr))

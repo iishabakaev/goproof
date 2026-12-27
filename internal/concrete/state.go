@@ -98,6 +98,23 @@ func (e evaluator) list(exprs []ast.Expr) ([]operand, error) {
 }
 
 func (e evaluator) assign(lhs, rhs []ast.Expr) error {
+	if call := subset.MakeSlice(rhs, e.uses); call != nil {
+		p, _ := subset.Destination(lhs[0], e.info)
+		return e.allocate(p, call)
+	}
+	var cells map[int]address
+	for i, x := range lhs {
+		if cell, ok := ast.Unparen(x).(*ast.IndexExpr); ok {
+			a, err := e.address(cell)
+			if err != nil {
+				return err
+			}
+			if cells == nil {
+				cells = make(map[int]address)
+			}
+			cells[i] = a
+		}
+	}
 	values, err := e.list(rhs)
 	if err != nil {
 		return err
@@ -105,10 +122,18 @@ func (e evaluator) assign(lhs, rhs []ast.Expr) error {
 	if len(rhs) > 0 && len(values) != len(lhs) {
 		return fmt.Errorf("wrong assignment arity")
 	}
-	// LHS addresses are fixed paths with no side effects in this subset.
+	// All operands were evaluated in the old state. Commit left to right.
 	for i, x := range lhs {
 		if err := e.ctx.Err(); err != nil {
 			return err
+		}
+		if a, ok := cells[i]; ok {
+			v := values[i].n.Int64()
+			if err := e.record(a.access(v, "")); err != nil {
+				return err
+			}
+			a.slice.set(a.index, v)
+			continue
 		}
 		p, t := subset.Destination(x, e.info)
 		if p.Root == nil {

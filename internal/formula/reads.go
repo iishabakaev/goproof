@@ -38,12 +38,27 @@ type Read struct {
 	elem                  types.Type
 	active, valid         string
 	source, index, length term
+	// Local accesses are definitions over the path's own versions, never
+	// observations of the immutable input function in Constraints.
+	Local            subset.LocalOp
+	Value, Iteration Symbol
+	value, iteration term
+}
+
+// Limit is an open prefix if the solver cannot exclude its predicate.
+// Such a prefix neither returns normally nor establishes a panic.
+type Limit struct {
+	Open      Symbol
+	Pos       token.Pos
+	Reason    string
+	predicate string
 }
 
 // A Trace is sealed inside the lets of its own path or contract. Only the
 // fresh symbols escape. Traces can then be combined for any one query.
 type Trace struct {
 	Reads  []Read
+	Limits []Limit
 	script string
 }
 
@@ -55,31 +70,41 @@ func (t Trace) After(binding string) Trace {
 
 func (r Read) Symbols() []Symbol {
 	s := []Symbol{r.Active, r.Valid, r.Source}
-	if r.Index.Name != "" {
-		s = append(s, r.Index, r.Length)
+	for _, v := range []Symbol{r.Index, r.Length, r.Value, r.Iteration} {
+		if v.Name != "" {
+			s = append(s, v)
+		}
 	}
 	return append(s, r.Values...)
 }
 
 func (e *Encoder) seal() Trace {
 	tr := *e.trace
-	if len(tr.Reads) == 0 {
+	if len(tr.Reads) == 0 && len(tr.Limits) == 0 {
 		return tr
 	}
 	var b strings.Builder
 	var defs []string
+	tie := func(s Symbol, v string) {
+		if s.Name != "" {
+			defs = append(defs, "(= "+s.Name+" "+v+")")
+		}
+	}
+	for _, l := range tr.Limits {
+		b.WriteString(l.Open.declaration(e.linear))
+		tie(l.Open, l.predicate)
+	}
 	for _, r := range tr.Reads {
 		for _, s := range r.Symbols() {
 			b.WriteString(s.declaration(e.linear))
 		}
-		tie := func(s Symbol, v string) { defs = append(defs, "(= "+s.Name+" "+v+")") }
 		tie(r.Active, r.active)
 		tie(r.Valid, r.valid)
 		tie(r.Source, r.source.text)
-		if r.Index.Name != "" {
-			tie(r.Index, r.index.text)
-			tie(r.Length, r.length.text)
-		}
+		tie(r.Index, r.index.text)
+		tie(r.Length, r.length.text)
+		tie(r.Value, r.value.text)
+		tie(r.Iteration, r.iteration.text)
 		for _, s := range r.Values {
 			b.WriteString(e.domain(s))
 		}
@@ -247,9 +272,11 @@ func (e *Encoder) access(pos token.Pos, src, idx, n term, ok string, elem types.
 	r := Read{Pos: pos, Steps: e.step, Branches: e.branch, active: e.reach(), valid: ok, source: src, index: idx, length: n, elem: elem,
 		Active: e.symbol(name+"active", types.Bool), Valid: e.symbol(name+"valid", types.Bool), Source: e.symbol(name+"src", subset.Reference)}
 	var values []term
+	if n.text != "" {
+		r.Length = e.symbol(name+"len", types.Int)
+	}
 	if idx.text != "" {
 		r.Index = Symbol{name + "index", idx.bits, types.Int}
-		r.Length = e.symbol(name+"len", types.Int)
 		for j, f := range leaves {
 			s := e.symbol(name+"v"+strconv.Itoa(j), f.Kind)
 			r.Values = append(r.Values, s)
@@ -282,6 +309,11 @@ func (e *Encoder) deref(ref term, elem types.Type, pos token.Pos) ([]term, error
 }
 
 func (e *Encoder) index(ctx context.Context, x *ast.IndexExpr, c *contract.Condition) ([]term, error) {
+	if c == nil {
+		if s := e.local(x.X); s != nil {
+			return e.load(ctx, s, x)
+		}
+	}
 	ref, err := e.expr(ctx, x.X, c)
 	if err != nil {
 		return nil, err
@@ -294,18 +326,22 @@ func (e *Encoder) index(ctx context.Context, x *ast.IndexExpr, c *contract.Condi
 	ref = e.defs.define(ref)
 	i = e.defs.define(i)
 	n := e.defs.define(e.length(ref, t))
-	width := max(i.bits, n.bits)
-	ge, lt := "bvsge", "bvslt"
-	if e.linear {
-		ge, lt = ">=", "<"
-	}
-	ok := fmt.Sprintf("(and (%s %s %s) (%s %s %s))", ge, i.extend(width), e.zero(types.Int).extend(width), lt, i.extend(width), n.extend(width))
+	ok := e.inBounds(i, n)
 	elem := t.Underlying().(*types.Slice).Elem()
 	leaves, err := subset.Leaves(subset.Place{}, elem)
 	if err != nil {
 		return nil, err
 	}
 	return e.access(x.Lbrack, ref, i, n, ok, elem, leaves)
+}
+
+func (e *Encoder) inBounds(i, n term) string {
+	width := max(i.bits, n.bits)
+	ge, lt := "bvsge", "bvslt"
+	if e.linear {
+		ge, lt = ">=", "<"
+	}
+	return fmt.Sprintf("(and (%s %s %s) (%s %s %s))", ge, i.extend(width), e.zero(types.Int).extend(width), lt, i.extend(width), n.extend(width))
 }
 
 func (e *Encoder) typeOf(x ast.Expr, c *contract.Condition) types.Type {

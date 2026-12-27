@@ -166,6 +166,10 @@ func diagnostic(d targets.Diagnostic) JSONDiagnostic {
 }
 
 func reasonDiagnostic(err error, pos JSONPosition) JSONDiagnostic {
+	var limit *subset.Unknown
+	if errors.As(err, &limit) {
+		pos = position(limit.Position)
+	}
 	var call *targets.CallError
 	var undef *witness.Undefined
 	if errors.As(err, &undef) {
@@ -350,10 +354,14 @@ func jsonWitness(f targets.Function, w *witness.Witness, bits int) (JSONWitness,
 	out := JSONWitness{Inputs: []JSONInput{}, Branches: []JSONBranch{}}
 	if a := w.Failure; a != nil {
 		out.Failure = &JSONFailure{Phase: a.Phase, Kind: "nilDereference", Pos: position(a.Position)}
-		if a.Access.Index != "" {
+		if a.Access.Local == subset.Allocate {
+			out.Failure.Kind = "negativeLength"
+			out.Failure.Length = strconv.FormatInt(a.Access.Length, 10)
+		} else if a.Access.Index != "" {
 			out.Failure.Kind = "indexOutOfRange"
 			out.Failure.Index = a.Access.Index
 			out.Failure.Length = strconv.FormatInt(a.Access.Length, 10)
+			out.Failure.Iteration = a.Access.Iteration
 		}
 	}
 	if w.Failure != nil && w.Failure.Phase == "body" {

@@ -34,9 +34,11 @@ func link(functions []Function) {
 		for _, x := range f.calls {
 			id := ast.Unparen(x.Fun).(*ast.Ident)
 			j, found := byObject[f.Package.TypesInfo.Uses[id].(*types.Func)]
-			if !found || functions[j].Status != Ready {
+			if !found || functions[j].Status != Ready || functions[j].localSlices {
 				reason := "not in selected files"
-				if found {
+				if found && functions[j].localSlices {
+					reason = "calls to functions allocating slices are unsupported"
+				} else if found {
 					reason = string(functions[j].Status)
 				}
 				f.Status = Unknown

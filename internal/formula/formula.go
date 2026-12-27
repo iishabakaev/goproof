@@ -57,6 +57,8 @@ type Encoder struct {
 	fn            targets.Function
 	width         int
 	names         map[subset.Place]term // contract snapshot, cloned for each path
+	locals        map[*types.Var]*localSlice
+	allocations   int
 	strings       stringTable
 	linear        bool
 	half, modulus string
@@ -307,6 +309,11 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 	switch n := x.(type) {
 	case *ast.CallExpr:
 		if subset.IsLen(n, uses) {
+			if c == nil {
+				if s := e.local(n.Args[0]); s != nil {
+					return s.length, nil
+				}
+			}
 			ref, err := e.expr(ctx, n.Args[0], c)
 			if err != nil {
 				return term{}, err

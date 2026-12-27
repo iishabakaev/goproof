@@ -333,7 +333,7 @@ func F(v *V)(r bool){return v!=nil && v.P!=nil && len(v.Items)>0 && *v.P==v.Item
 		{"type Q struct{N int}\n//proof:ensures r==p.n\nfunc F(p *Q)(r int){return p.N}", Invalid},
 		{"type Q struct{N int}\n//proof:safe\nfunc F(p *Q)(r int){if false{p.N=1};return}", Unknown},
 		{"//proof:safe\nfunc F(s []int)(r int){if false{_ = append(s,1)};return}", Unknown},
-		{"//proof:safe\nfunc F(s []int)(r int){if false{_ = make([]int,1)};return}", Unknown},
+		{"//proof:safe\nfunc F(s []int)(r int){if false{_ = make([]int,1,2)};return}", Unknown},
 		{"//proof:safe\nfunc F(s []int)(r int){if false{_ = s[:]};return}", Unknown},
 		{"//proof:safe\nfunc F(p,q *int)(r bool){return p==q}", Unknown},
 		{"//proof:safe\nfunc F(p *int)(r bool){return nil!=p}", Ready},

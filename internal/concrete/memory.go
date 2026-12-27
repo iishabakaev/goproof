@@ -12,19 +12,29 @@ import (
 	"github.com/iishabakaev/goproof/internal/targets"
 )
 
-// An Access is an attempted read. Empty Index denotes a dereference.
+// An Access is an attempted memory operation. Local is empty for input
+// observations, where an empty Index denotes a dereference.
 // An index in a contract can exceed int64, even on a 32-bit target.
 type Access struct {
-	Pos    token.Pos
-	Source int64
-	Index  string
-	Length int64
-	Failed bool
+	Pos       token.Pos
+	Source    int64
+	Index     string
+	Length    int64
+	Failed    bool
+	Local     subset.LocalOp
+	Iteration string // zero-based counter, only for the loop's final attempt
+	Value     int64  // local store operand or successful load
 }
 
 func (a *Access) Error() string {
+	if a.Local == subset.Allocate {
+		return fmt.Sprintf("make: negative slice length %d", a.Length)
+	}
 	if a.Index == "" {
 		return "nil pointer dereference"
+	}
+	if a.Iteration != "" {
+		return fmt.Sprintf("iteration %s: index %s out of bounds for length %d", a.Iteration, a.Index, a.Length)
 	}
 	return fmt.Sprintf("index %s out of bounds for length %d", a.Index, a.Length)
 }
@@ -34,9 +44,11 @@ type Element struct {
 }
 
 type memory struct {
-	values   []Value
-	objects  map[int64]subset.Source
-	elements map[Element][]Value
+	values     []Value
+	objects    map[int64]subset.Source
+	elements   map[Element][]Value
+	locals     map[int64]*localSlice
+	iterations int64
 }
 
 func Reference(id int64) Value { return Value{Kind: subset.Reference, Int: id} }
@@ -159,6 +171,9 @@ func (e evaluator) length(v operand) int64 {
 	if v.ref == 0 {
 		return 0
 	}
+	if s := e.memory.locals[v.ref]; s != nil {
+		return s.length
+	}
 	return e.memory.values[e.memory.objects[v.ref].Start].Int
 }
 
@@ -173,7 +188,15 @@ func (e evaluator) index(x *ast.IndexExpr) (operand, error) {
 	}
 	n := e.length(base)
 	i := index.n
-	if err := e.record(Access{Pos: x.Lbrack, Source: base.ref, Index: i.String(), Length: n, Failed: i.Sign() < 0 || i.Cmp(big.NewInt(n)) >= 0}); err != nil {
+	a := Access{Pos: x.Lbrack, Source: base.ref, Index: i.String(), Length: n, Failed: i.Sign() < 0 || i.Cmp(big.NewInt(n)) >= 0}
+	if s := e.memory.locals[base.ref]; s != nil {
+		a.Local = subset.Load
+		if !a.Failed {
+			a.Value = s.get(i.Int64())
+		}
+		return e.integer(big.NewInt(a.Value)), e.record(a)
+	}
+	if err := e.record(a); err != nil {
 		return operand{}, err
 	}
 	elem := e.memory.objects[base.ref].Elem

@@ -17,6 +17,7 @@ import (
 	"github.com/iishabakaev/goproof/internal/proof"
 	"github.com/iishabakaev/goproof/internal/report"
 	"github.com/iishabakaev/goproof/internal/solver"
+	"github.com/iishabakaev/goproof/internal/subset"
 	"github.com/iishabakaev/goproof/internal/targets"
 	"github.com/iishabakaev/goproof/internal/verify"
 	"github.com/iishabakaev/goproof/internal/witness"
@@ -68,6 +69,10 @@ func diagnose(pass *analysis.Pass, summary report.Summary) {
 		return files[p.Filename].AST.FileStart + token.Pos(p.Offset)
 	}
 	issuePos := func(reason error, fallback token.Pos) token.Pos {
+		var limit *subset.Unknown
+		if errors.As(reason, &limit) {
+			return pos(limit.Position)
+		}
 		var call *targets.CallError
 		if errors.As(reason, &call) {
 			return pos(call.Position)

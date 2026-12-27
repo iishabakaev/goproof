@@ -15,6 +15,8 @@ type Unknown struct {
 	Reason   string
 }
 
+func (u *Unknown) Error() string { return u.Position.String() + ": " + u.Reason }
+
 var decimal = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
 
 // Check returns nil for a supported, successfully type-checked Go function.
@@ -113,6 +115,41 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 	// Type names and literal keys are not variable reads. Visit just the
 	// value expressions, including discarded and statically dead ones.
 	var visit func(ast.Node) bool
+	// A fresh header can only be used directly for indexing, len, a nil
+	// test or a checked loop. Reject all other uses, including writes to
+	// the header and copies into aggregates, even in unreachable code.
+	owners := make(map[types.Object]bool)
+	owned := func(x ast.Expr) bool {
+		id, ok := ast.Unparen(x).(*ast.Ident)
+		return ok && owners[info.Uses[id]]
+	}
+	initializers := func(lhs, rhs []ast.Expr) {
+		if call := MakeSlice(rhs, info.Uses); call != nil {
+			id, _ := ast.Unparen(lhs[0]).(*ast.Ident)
+			s, _ := info.TypeOf(call).(*types.Slice)
+			if len(lhs) != 1 || id == nil || id.Name != "_" && info.Defs[id] == nil ||
+				s == nil || s.Elem() != types.Typ[types.Int] || len(call.Args) != 2 {
+				issue = reject(call.Pos(), "нужно объявление локального среза make([]int, n) с длиной int")
+				return
+			}
+			length := call.Args[1]
+			if !constantLength(length, info) {
+				if Kind(info.TypeOf(length)) != types.Int {
+					issue = reject(length.Pos(), "нужна длина типа int или целая константа")
+					return
+				}
+				ast.Inspect(length, visit)
+			}
+			if id.Name != "_" {
+				owners[info.Defs[id]] = true
+			}
+			l.LocalSlices = true
+			return
+		}
+		for _, x := range rhs {
+			ast.Inspect(x, visit)
+		}
+	}
 	visit = func(node ast.Node) bool {
 		if issue != nil {
 			return false
@@ -133,9 +170,7 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 						return false
 					}
 				}
-				for _, x := range vs.Values {
-					ast.Inspect(x, visit)
-				}
+				initializers(Names(vs), vs.Values)
 				if issue != nil {
 					return false
 				}
@@ -148,10 +183,13 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 			}
 			for _, x := range n.Lhs {
 				id, _ := ast.Unparen(x).(*ast.Ident)
+				cell, _ := ast.Unparen(x).(*ast.IndexExpr)
 				switch {
 				case n.Tok == token.DEFINE && info.Defs[id] != nil:
 					declare(id)
 				case id != nil && id.Name == "_":
+				case cell != nil && owned(cell.X):
+					ast.Inspect(cell, visit)
 				default:
 					if p, _ := Resolve(x, info.Uses); p.Root == nil {
 						issue = reject(x.Pos(), "запись через указатель или индекс не поддерживается")
@@ -163,9 +201,7 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 					return false
 				}
 			}
-			for _, x := range n.Rhs {
-				ast.Inspect(x, visit)
-			}
+			initializers(n.Lhs, n.Rhs)
 			return false
 		case *ast.CompositeLit:
 			t := info.TypeOf(n)
@@ -215,6 +251,10 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 			return false
 		case *ast.Ident:
 			obj := info.Uses[n]
+			if owners[obj] {
+				issue = reject(n.Pos(), "копирование или замена локального среза не поддерживается")
+				return false
+			}
 			c, _ := obj.(*types.Const)
 			if !IsNil(n, info.Uses) && !locals[obj] && (c == nil || Kind(c.Type()) == types.Invalid) {
 				issue = reject(n.Pos(), "недопустимое имя "+n.Name)
@@ -230,6 +270,9 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 		case *ast.IndexExpr:
 			if _, ok := info.TypeOf(n.X).Underlying().(*types.Slice); !ok || Kind(info.TypeOf(n.Index)) != types.Int {
 				issue = reject(n.Pos(), "нужен срез с индексом int")
+			} else if owned(n.X) {
+				ast.Inspect(n.Index, visit)
+				return false
 			}
 		case *ast.UnaryExpr:
 			if n.Op != token.SUB && n.Op != token.NOT {
@@ -242,6 +285,9 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 					issue = reject(n.OpPos, "оператор "+n.Op.String()+" допустим только для int")
 				}
 			case token.EQL, token.NEQ:
+				if owned(n.X) && IsNil(n.Y, info.Uses) || owned(n.Y) && IsNil(n.X, info.Uses) {
+					return false
+				}
 				if (IsReference(info.TypeOf(n.X)) || IsReference(info.TypeOf(n.Y))) && !IsNil(n.X, info.Uses) && !IsNil(n.Y, info.Uses) {
 					issue = reject(n.OpPos, "допустимо только сравнение с nil")
 				} else if t := info.TypeOf(n.X); t != nil {
@@ -267,7 +313,9 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 					issue = reject(n.Pos(), "len поддерживается только для среза")
 					return false
 				}
-				ast.Inspect(n.Args[0], visit)
+				if !owned(n.Args[0]) {
+					ast.Inspect(n.Args[0], visit)
+				}
 				return false
 			}
 			id, _ := ast.Unparen(n.Fun).(*ast.Ident)
@@ -291,7 +339,23 @@ func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fi
 			}
 			return false
 		case *ast.ForStmt, *ast.RangeStmt:
-			issue = reject(n.Pos(), "циклы не поддерживаются")
+			stmt := n.(ast.Stmt)
+			fill, ok := checkFill(stmt, info)
+			if !ok || !owned(fill.Target.X) {
+				issue = reject(n.Pos(), "циклы не поддерживаются")
+				return false
+			}
+			declare(fill.Counter)
+			for _, x := range []ast.Expr{fill.Bound, fill.Target.Index, fill.Value} {
+				if x != nil {
+					ast.Inspect(x, visit)
+				}
+			}
+			if l.Fills == nil {
+				l.Fills = make(map[ast.Stmt]Fill)
+			}
+			l.Fills[stmt] = fill
+			return false
 		case *ast.DeferStmt:
 			issue = reject(n.Pos(), "defer не поддерживается")
 		default:

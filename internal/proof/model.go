@@ -102,8 +102,29 @@ func (m modelLayout) candidate(ctx context.Context, p Pair, model map[string]sol
 		if !id.IsInt64() {
 			return nil, fmt.Errorf("invalid read source")
 		}
-		a := concrete.Access{Pos: r.Pos, Source: id.Int64(), Failed: !model[r.Valid.Name].Bool}
-		if r.Index.Name != "" {
+		a := concrete.Access{Pos: r.Pos, Source: id.Int64(), Failed: !model[r.Valid.Name].Bool, Local: r.Local}
+		if r.Local != "" {
+			// A local event states an exact result of execution. It cannot
+			// supply any of the sparse input data used to replay it.
+			fields := []formula.Symbol{r.Length}
+			if r.Index.Name != "" {
+				fields = append(fields, r.Index, r.Value)
+			}
+			if r.Iteration.Name != "" {
+				fields = append(fields, r.Iteration)
+			}
+			values, err := m.decode(ctx, model, fields)
+			if err != nil {
+				return nil, err
+			}
+			a.Length = values[0].Int
+			if r.Index.Name != "" {
+				a.Index, a.Value = values[1].Text(), values[2].Int
+			}
+			if r.Iteration.Name != "" {
+				a.Iteration = values[3].Text()
+			}
+		} else if r.Index.Name != "" {
 			i, n := model[r.Index.Name].Int, model[r.Length.Name].Int
 			if !n.IsInt64() || n.Sign() < 0 {
 				return nil, fmt.Errorf("invalid read length")

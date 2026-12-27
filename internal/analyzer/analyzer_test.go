@@ -398,3 +398,26 @@ func F(s []int)(n int){return len(s)}
 	check(t, a, strings.Replace(shadow, "//proof:ensures n==7\nfunc F", "//proof:ensures n==len(s)\nfunc F", 1), "p.go:4:20: Invalid p.F: expected built-in len")
 	check(t, a, "package p\n//proof:ensures r==(nil>len)\nfunc F(nil,len int)(r bool){return nil>len}")
 }
+
+func TestLocalSliceAcrossPasses(t *testing.T) {
+	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
+		t.Skip("requires real Z3")
+	}
+	a := New(10*time.Second, nil)
+	const src = `package p
+const delta=1
+//proof:ensures r==2
+func F()(r int){
+ a:=make([]int,2)
+ for j:=range a {a[j]=delta+j}
+ return a[1]
+}
+`
+	check(t, a, src)
+	check(t, a, strings.Replace(src, "delta=1", "delta=2", 1), "p.go:3:1: Violated p.F r==2 r=3")
+	check(t, a, strings.Replace(src, "delta+j", "delta", 1), "p.go:3:1: Violated p.F r==2 r=1")
+	check(t, a, strings.Replace(src, "a[j]", "a[j+1]", 1), "p.go:3:1: Violated p.F r==2 ensures p.go:3:1 body at p.go:6:19: iteration 1: index 2 out of bounds for length 2")
+	check(t, a, strings.Replace(src, "int,2", "int,600000000", 1), "p.go:5:5: Unknown p.F")
+	check(t, a, strings.Replace(src, "range a", "0;j<len(a);j++", 1))
+	check(t, a, src)
+}

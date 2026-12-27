@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"slices"
 
+	"github.com/iishabakaev/goproof/internal/subset"
 	"github.com/iishabakaev/goproof/internal/targets"
 )
 
@@ -31,13 +32,14 @@ func Walk(ctx context.Context, f targets.Function, visit func(Path) error) error
 	if f.Status != targets.Ready || f.Decl == nil || f.Decl.Body == nil {
 		return errors.New("paths: expected a checked function body")
 	}
-	w := walker{ctx: ctx, visit: visit}
+	w := walker{ctx: ctx, visit: visit, fills: f.Fills}
 	return w.walk(f.Decl.Body.List, nil, nil, nil)
 }
 
 type walker struct {
 	ctx   context.Context
 	visit func(Path) error
+	fills map[ast.Stmt]subset.Fill
 }
 
 // Both arms resume at the same remaining statements unless they return.
@@ -67,6 +69,11 @@ func (w walker) walk(list []ast.Stmt, rest *continuation, steps []ast.Stmt, bran
 			}
 			return w.ctx.Err()
 		case *ast.AssignStmt, *ast.DeclStmt, *ast.ExprStmt:
+			steps = append(steps, s)
+		case *ast.ForStmt, *ast.RangeStmt:
+			if _, checked := w.fills[s]; !checked {
+				return errors.New("paths: unchecked loop")
+			}
 			steps = append(steps, s)
 		case *ast.EmptyStmt:
 		case *ast.BlockStmt:

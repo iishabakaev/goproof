@@ -49,6 +49,18 @@ func IsLen(x *ast.CallExpr, uses map[*ast.Ident]types.Object) bool {
 	return ok && uses[id] == types.Universe.Lookup("len")
 }
 
+// MakeSlice recognizes the builtin, never an ordinary function named make.
+func MakeSlice(rhs []ast.Expr, uses map[*ast.Ident]types.Object) *ast.CallExpr {
+	if len(rhs) == 1 {
+		if call, ok := ast.Unparen(rhs[0]).(*ast.CallExpr); ok {
+			if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && uses[id] == types.Universe.Lookup("make") {
+				return call
+			}
+		}
+	}
+	return nil
+}
+
 // A direct storage path can only continue through a value field.
 func receiverName(x ast.Expr) *ast.Ident {
 	if sel, ok := ast.Unparen(x).(*ast.SelectorExpr); ok {
@@ -187,6 +199,8 @@ func (l *layout) add(p Place, t types.Type, depth int) string {
 type FunctionLayout struct {
 	Inputs, Outputs []Leaf
 	Calls           []*ast.CallExpr // direct calls, including syntactically dead ones
+	LocalSlices     bool
+	Fills           map[ast.Stmt]Fill
 	budget          layout
 }
 

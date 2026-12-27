@@ -12,7 +12,7 @@ import (
 
 type expansion struct {
 	targets.CallBudget
-	work, reads, leaves int
+	work, reads, leaves, limits int
 }
 
 func (e *Encoder) call(ctx context.Context, x *ast.CallExpr) ([][]term, error) {

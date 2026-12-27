@@ -60,7 +60,9 @@ type Function struct {
 	Diagnostics []Diagnostic
 	Requires    []Condition // empty means all typed inputs
 	Goals       []Condition // only Ready functions may be verified
-	code        []byte      // parameters through closing brace, for Ready functions
+	Fills       map[ast.Stmt]subset.Fill
+	localSlices bool
+	code        []byte // parameters through closing brace, for Ready functions
 	calls       []*ast.CallExpr
 	callees     map[*ast.CallExpr]*Function
 }
@@ -70,7 +72,7 @@ type Function struct {
 // package path captures the values of constants or definitions of types.
 func (f Function) ProofKey() string {
 	const maxKey = 16 << 10
-	if f.Status != Ready || len(f.calls) != 0 || len(f.Goals) == 0 || len(f.code) == 0 || (f.IntBits != 32 && f.IntBits != 64) {
+	if f.Status != Ready || f.localSlices || len(f.calls) != 0 || len(f.Goals) == 0 || len(f.code) == 0 || (f.IntBits != 32 && f.IntBits != 64) {
 		return ""
 	}
 	for _, group := range [][]subset.Leaf{f.Inputs, f.Outputs} {
@@ -264,4 +266,5 @@ func (f *Function) collect(ds []directive.Directive, scope *types.Scope) {
 	}
 	f.Status = Ready
 	f.calls = layout.Calls
+	f.Fills, f.localSlices = layout.Fills, layout.LocalSlices
 }

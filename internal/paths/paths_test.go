@@ -127,6 +127,7 @@ func TestInvalidTree(t *testing.T) {
 		"no exits":                  body(),
 		"unsupported before return": body(&ast.IncDecStmt{}, &ast.ReturnStmt{}),
 		"unexpected":                body(&ast.ForStmt{}),
+		"unchecked range":           body(&ast.RangeStmt{}, &ast.ReturnStmt{}),
 		"incomplete if":             body(&ast.IfStmt{}),
 	} {
 		t.Run(name, func(t *testing.T) {

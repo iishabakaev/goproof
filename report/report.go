@@ -159,15 +159,15 @@ type Witness struct {
 	Failure   *Failure `json:"failure,omitempty"`
 }
 
-// Failure identifies an attempted read in the body or a postcondition.
-// Kind is nilDereference or indexOutOfRange. Only the latter carries an
-// exact signed decimal index and a nonnegative decimal slice length.
+// Failure identifies a nilDereference, indexOutOfRange or negativeLength.
+// Indices, lengths and zero-based loop iterations are exact decimal strings.
 type Failure struct {
-	Phase  string   `json:"phase"`
-	Kind   string   `json:"kind"`
-	Pos    Position `json:"pos"`
-	Index  string   `json:"index,omitempty"`
-	Length string   `json:"length,omitempty"`
+	Phase     string   `json:"phase"`
+	Kind      string   `json:"kind"`
+	Pos       Position `json:"pos"`
+	Index     string   `json:"index,omitempty"`
+	Length    string   `json:"length,omitempty"`
+	Iteration string   `json:"iteration,omitempty"`
 }
 
 // Input gives the value of one parameter in a counterexample.

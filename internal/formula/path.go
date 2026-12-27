@@ -91,6 +91,7 @@ func (e Encoder) Execute(ctx context.Context, p paths.Path) (Execution, error) {
 
 func (e *Encoder) steps(ctx context.Context, p paths.Path) error {
 	e.names = maps.Clone(e.names)
+	e.locals = nil
 	for _, leaf := range e.fn.Outputs {
 		e.names[leaf.Place] = e.zero(leaf.Kind)
 	}
@@ -111,6 +112,10 @@ func (e *Encoder) steps(ctx context.Context, p paths.Path) error {
 			}
 		case *ast.AssignStmt:
 			if err := e.assign(ctx, s.Lhs, s.Rhs); err != nil {
+				return err
+			}
+		case *ast.ForStmt, *ast.RangeStmt:
+			if err := e.fill(ctx, s); err != nil {
 				return err
 			}
 		case *ast.IfStmt:
@@ -216,6 +221,25 @@ func (e *Encoder) bindReturn(ctx context.Context, defs *bindings, exprs []ast.Ex
 // destination order so a later overlapping write wins.
 func (e *Encoder) assign(ctx context.Context, lhs, rhs []ast.Expr) error {
 	info := e.fn.Package.TypesInfo
+	if call := subset.MakeSlice(rhs, info.Uses); call != nil {
+		p, _ := subset.Destination(lhs[0], info)
+		return e.allocate(ctx, p, call)
+	}
+	// Compute index operands before any assignments. The actual store
+	// (and its bounds check) follows RHS evaluation, in destination order.
+	var indices map[int]term
+	for i, x := range lhs {
+		if cell, ok := ast.Unparen(x).(*ast.IndexExpr); ok {
+			j, err := e.expr(ctx, cell.Index, nil)
+			if err != nil {
+				return err
+			}
+			if indices == nil {
+				indices = make(map[int]term)
+			}
+			indices[i] = e.defs.define(j)
+		}
+	}
 	values, err := e.list(ctx, rhs)
 	if err != nil {
 		return err
@@ -224,6 +248,12 @@ func (e *Encoder) assign(ctx context.Context, lhs, rhs []ast.Expr) error {
 		return fmt.Errorf("wrong assignment arity")
 	}
 	for i, x := range lhs {
+		if cell, ok := ast.Unparen(x).(*ast.IndexExpr); ok {
+			if err := e.store(cell, indices[i], e.defs.define(values[i][0])); err != nil {
+				return err
+			}
+			continue
+		}
 		p, t := subset.Destination(x, info)
 		if p.Root == nil { // blank identifier
 			continue
