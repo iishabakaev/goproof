@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +14,9 @@ import (
 )
 
 func TestRecordCLI(t *testing.T) {
-	if _, err := exec.LookPath("z3"); err != nil {
+	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
+		t.Skip("requires real Z3")
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	bin, dir := buildCLI(t), tempModule(t)
@@ -125,7 +128,9 @@ func Match(q d.Ticket, b d.Batch)(r bool){
 }
 
 func TestConstantIsolationAndComparison(t *testing.T) {
-	if _, err := exec.LookPath("z3"); err != nil {
+	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
+		t.Skip("requires real Z3")
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	bin, dir := buildCLI(t), tempModule(t)

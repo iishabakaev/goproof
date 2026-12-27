@@ -327,7 +327,9 @@ func TestZ3Allocate(t *testing.T) {
 }
 
 func TestConstantChangesAcrossPasses(t *testing.T) {
-	if _, err := exec.LookPath("z3"); err != nil {
+	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
+		t.Skip("requires real Z3")
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, decl, goal, body string }{
