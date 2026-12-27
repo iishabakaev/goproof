@@ -75,3 +75,27 @@ func TestAnalyzerProofReuse(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	check(t, a, pkg+identity, "p.go:3:1: Error p.F: preconditions: z3:")
 }
+
+func TestCallShutdown(t *testing.T) {
+	real, err := exec.LookPath("z3")
+	if err != nil {
+		t.Skip("requires real Z3")
+	}
+	dir := t.TempDir()
+	t.Setenv("REAL_Z3", real)
+	t.Setenv("LOG", filepath.Join(dir, "calls"))
+	t.Setenv("PATH", dir)
+	const script = "#!/bin/sh\nprintf x >>\"$LOG\"\n\"$REAL_Z3\" \"$@\"\necho late >&2\n"
+	if err := os.WriteFile(filepath.Join(dir, "z3"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const src = "package p\n//proof:ensures true\nfunc A()(r int){return B()}\n//proof:ensures true\nfunc B()(r int){return 1}\n"
+	a := New(10*time.Second, nil)
+	for range 2 {
+		check(t, a, src, "p.go:3:24: Unknown p.A ensures true: p.go:3:24: call B: dependency not proven",
+			"p.go:5:1: Error p.B: solver shutdown: z3: unexpected stderr: late")
+	}
+	if data, err := os.ReadFile(os.Getenv("LOG")); err != nil || string(data) != "xx" {
+		t.Fatalf("expected two checks of B and none of A, got %q (%v)", data, err)
+	}
+}
