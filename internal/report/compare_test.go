@@ -59,6 +59,9 @@ func TestCompareStrictInput(t *testing.T) {
 		{`"receiver":"*T"`, `"receiver":""`},
 		{`"signature":null`, `"signature":null,"externalConstants":false`},
 		{`"signature":null`, `"signature":null,"externalConstants":true`},
+		{`"signature":null`, `"signature":null,"builtinBooleans":true`},
+		{`"signature":{`, `"builtinBooleans":true,"signature":{`},
+		{`"signature":{`, `"builtinBooleans":false,"signature":{`},
 		{`"version":"5.4.1"`, `"version":null`},
 		{`"version":"5.4.1"`, `"version":"unknown"`},
 		{`"budget":"1s"`, `"budget":"0s"`},
@@ -112,6 +115,28 @@ func TestCompareStrictInput(t *testing.T) {
 		f.Goals[0].Status = status
 		expectComparison(t, base, compareData(t, d), 3, string(status))
 	}
+}
+
+func TestCompareBuiltinBooleans(t *testing.T) {
+	d := compareFixture(t)
+	version := d.GoProof
+	f := &d.Packages[0].Functions[1]
+	f.Goals[0].Expr = `r == x && "true" != "false"`
+	base := compareData(t, d)
+	expectComparison(t, base, base, 0)
+	f.Goals[0].Expr = "r == x && (!false || true)"
+	for _, v := range []string{"dev", "(devel)", "v1.0.0"} {
+		d.GoProof = v
+		f.BuiltinBooleans = false
+		lost := compareData(t, d)
+		f.BuiltinBooleans = true
+		ok := compareData(t, d)
+		expectComparison(t, ok, ok, 0)
+		expectComparison(t, ok, lost, 3, "HEAD:", f.Goals[0].Expr, "builtinBooleans")
+		expectComparison(t, lost, ok, 3, "BASE:", f.Goals[0].Expr, "builtinBooleans")
+	}
+	d.GoProof = version
+	expectComparison(t, base, compareData(t, d), 1, "ensures", "false", "true")
 }
 
 func TestCompareConfiguration(t *testing.T) {

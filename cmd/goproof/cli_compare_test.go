@@ -82,6 +82,97 @@ func checkCLIComparison(t *testing.T, bin, dir, base, head string, want int, rea
 	}
 }
 
+// Model a v1.0.0 consumer independently of today's Function definition.
+// Only single-result proven reports go through this round trip.
+func legacyRoundTrip(t *testing.T, data string) string {
+	t.Helper()
+	var d struct {
+		Schema      int             `json:"schema"`
+		GoProof     string          `json:"goproof"`
+		Build       json.RawMessage `json:"build"`
+		Solver      json.RawMessage `json:"solver"`
+		Status      string          `json:"status"`
+		Incomplete  bool            `json:"incomplete"`
+		Diagnostics json.RawMessage `json:"diagnostics"`
+		Counts      json.RawMessage `json:"counts"`
+		Packages    []struct {
+			Path        string          `json:"path"`
+			Files       []string        `json:"files"`
+			Diagnostics json.RawMessage `json:"diagnostics"`
+			Functions   []struct {
+				Name        string          `json:"name"`
+				Receiver    string          `json:"receiver,omitempty"`
+				Pos         json.RawMessage `json:"pos"`
+				Signature   json.RawMessage `json:"signature"`
+				Status      string          `json:"status"`
+				Diagnostics json.RawMessage `json:"diagnostics"`
+				Requires    json.RawMessage `json:"requires"`
+				Goals       json.RawMessage `json:"goals"`
+			} `json:"functions"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal([]byte(data), &d); err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func TestCLICompareBooleanBindings(t *testing.T) {
+	selectionZ3(t)
+	bin, dir := buildCLI(t), tempModule(t)
+	compare := func(t *testing.T, a, b string, code int, want ...string) {
+		t.Helper()
+		writeSource(t, dir, "base.json", a)
+		writeSource(t, dir, "head.json", b)
+		checkCLIComparison(t, bin, dir, a, b, code, want...)
+	}
+	for _, arch := range []string{"386", "amd64"} {
+		analyze := func(t *testing.T, src string) string {
+			t.Helper()
+			r := compareRevision{files: map[string]string{"p.go": "package p\n" + src}, goals: 1, arch: arch}
+			return r.analyze(t, bin, dir)
+		}
+		for name, other := range map[string]string{"true": "false", "false": "true"} {
+			for _, kind := range []string{"requires", "ensures"} {
+				t.Run(arch+"/"+name+"/"+kind, func(t *testing.T) {
+					src := "//proof:ensures r == " + name + "\nfunc F()(r bool){return "
+					expr := "r == " + name
+					if kind == "requires" {
+						src = "//proof:requires x == " + name + "\n//proof:ensures r == x\nfunc F(x bool)(r bool){return "
+						expr = "x == " + name
+					}
+					plain := analyze(t, "\n"+src+name+"}")
+					shadow := analyze(t, "const "+name+" = "+other+"\n"+src+other+"}")
+					oldA, oldB := legacyRoundTrip(t, plain), legacyRoundTrip(t, shadow)
+					if oldA != oldB {
+						t.Fatalf("expected indistinguishable legacy reports: %s\n%s", oldA, oldB)
+					}
+					compare(t, plain, plain, 0)
+					compare(t, plain, shadow, 3, "HEAD:", "external constants")
+					compare(t, shadow, plain, 3, "BASE:", "external constants")
+					compare(t, plain, oldB, 3, "HEAD:", kind, expr, "builtinBooleans")
+					compare(t, oldB, plain, 3, "BASE:", kind, expr, "builtinBooleans")
+					compare(t, oldA, oldB, 3, "BASE:", "builtinBooleans")
+					compare(t, oldB, oldA, 3, "BASE:", "builtinBooleans")
+				})
+			}
+		}
+		// Both identifiers bind to the signature. A legacy writer loses nothing.
+		params := analyze(t, "//proof:requires true\n//proof:ensures false == true\nfunc F(true bool)(false bool){return true}")
+		compare(t, params, legacyRoundTrip(t, params), 0)
+		mixed := analyze(t, "const true = false\n//proof:ensures r == true && !false\nfunc F()(r bool){return false}")
+		if strings.Contains(mixed, "builtinBooleans") {
+			t.Fatal("package binding marked as self-contained:", mixed)
+		}
+		compare(t, mixed, mixed, 3, "external constants")
+		compare(t, legacyRoundTrip(t, mixed), mixed, 3, "BASE:", "builtinBooleans")
+	}
+}
+
 func TestCLICompare(t *testing.T) {
 	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
 		t.Skip("requires real Z3")

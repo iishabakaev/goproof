@@ -215,10 +215,6 @@ func sortRecords[T any](items []T, pos func(T) JSONPosition) {
 	})
 }
 
-func condition(c targets.Condition) JSONCondition {
-	return JSONCondition{Expr: c.Directive.Expr, Pos: position(c.Position)}
-}
-
 func jsonFunction(f Function, bits int) (JSONFunction, error) {
 	src := f.Function
 	fn := JSONFunction{Name: src.Decl.Name.Name, ExternalConstants: src.DependentContract(), Pos: position(src.Package.FileSet.PositionFor(src.Decl.Pos(), false)), Status: f.Status,
@@ -253,6 +249,12 @@ func jsonFunction(f Function, bits int) (JSONFunction, error) {
 	}
 	if f.StopReason != nil {
 		fn.Diagnostics = append(fn.Diagnostics, reasonDiagnostic(f.StopReason, fn.Pos))
+	}
+	condition := func(c targets.Condition) JSONCondition {
+		if !fn.ExternalConstants && c.Checked != nil && c.Checked.UsesBuiltinBool() {
+			fn.BuiltinBooleans = true
+		}
+		return JSONCondition{Expr: c.Directive.Expr, Pos: position(c.Position)}
 	}
 	for _, r := range src.Requires {
 		fn.Requires = append(fn.Requires, condition(r))

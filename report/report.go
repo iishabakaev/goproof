@@ -95,6 +95,11 @@ type Function struct {
 	// ExternalConstants means a directive depends on constants outside
 	// the signature whose definitions are unavailable to offline comparison.
 	ExternalConstants bool `json:"externalConstants,omitempty"`
+
+	// BuiltinBooleans confirms that a self-contained contract uses the
+	// predeclared true or false. Without this confirmation a free occurrence
+	// could have lost its package binding in an older JSON client.
+	BuiltinBooleans bool `json:"builtinBooleans,omitempty"`
 }
 
 // Signature describes the inputs and named results of a function.

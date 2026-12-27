@@ -132,7 +132,7 @@ func (p packageScope) add(fn JSONFunction, methods map[[2]string]bool, previous 
 		p.functions[fn.Name] = f
 	}
 	if fn.Status == Skipped {
-		if fn.Signature != nil || len(fn.Requires)+len(fn.Goals) != 0 {
+		if fn.Signature != nil || len(fn.Requires)+len(fn.Goals) != 0 || fn.BuiltinBooleans {
 			return fmt.Errorf("Skipped with signature or conditions")
 		}
 		return nil
@@ -146,6 +146,7 @@ func (p packageScope) add(fn JSONFunction, methods map[[2]string]bool, previous 
 	}
 	// Each directive occupies its own line between declarations.
 	lines := map[int]bool{}
+	usesBuiltin := false
 	add := func(kind contract.Directive, c JSONCondition, group map[string][]JSONCondition) error {
 		if c.Pos.File != pos.File || c.Pos.Line < 1 || c.Pos.Line >= pos.Line || c.Pos.Byte < 1 ||
 			previous.File == pos.File && c.Pos.Line <= previous.Line || lines[c.Pos.Line] {
@@ -159,10 +160,16 @@ func (p packageScope) add(fn JSONFunction, methods map[[2]string]bool, previous 
 			group["safe"] = []JSONCondition{c}
 			return nil
 		}
-		key, err := tokens(c.Expr, kind, sig)
+		key, builtin, err := tokens(c.Expr, kind, sig)
 		if err != nil {
 			return fmt.Errorf("invalid %s %q: %w", kind, c.Expr, err)
 		}
+		// An older writer drops externalConstants. Never infer a builtin
+		// binding from its absence, even when both reports lost the field.
+		if builtin && !fn.BuiltinBooleans {
+			return fmt.Errorf("cannot compare %s %q without builtinBooleans confirmation", kind, c.Expr)
+		}
+		usesBuiltin = usesBuiltin || builtin
 		group[key] = append(group[key], c)
 		return nil
 	}
@@ -184,6 +191,9 @@ func (p packageScope) add(fn JSONFunction, methods map[[2]string]bool, previous 
 		if err := add(contract.Ensures, g.Condition, f.ensures); err != nil {
 			return err
 		}
+	}
+	if fn.BuiltinBooleans && !usesBuiltin {
+		return fmt.Errorf("unexpected builtinBooleans confirmation")
 	}
 	return nil
 }
@@ -225,19 +235,20 @@ func signature(s *JSONSignature) (*types.Signature, error) {
 	return types.NewSignatureType(nil, nil, nil, types.NewTuple(vars[:n]...), types.NewTuple(vars[n:]...), false), nil
 }
 
-func tokens(text string, kind contract.Directive, sig *types.Signature) (string, error) {
+func tokens(text string, kind contract.Directive, sig *types.Signature) (string, bool, error) {
 	// Go's scanner skips CR, but a directive cannot contain it.
 	if strings.ContainsRune(text, '\r') {
-		return "", fmt.Errorf("unexpected carriage return")
+		return "", false, fmt.Errorf("unexpected carriage return")
 	}
 	fs := token.NewFileSet()
 	file := fs.AddFile("", -1, len(text))
 	expr, err := contract.Parse(text, file.Pos(0), fs)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if _, err := contract.Check(expr, kind, sig, fs); err != nil {
-		return "", err
+	checked, err := contract.Check(expr, kind, sig, fs)
+	if err != nil {
+		return "", false, err
 	}
 	// Preserve whitespace inside string tokens and separate operators so
 	// that two unary minuses never become a decrement.
@@ -254,5 +265,5 @@ func tokens(text string, kind contract.Directive, sig *types.Signature) (string,
 		}
 		parts = append(parts, lit)
 	}
-	return strings.Join(parts, " "), nil
+	return strings.Join(parts, " "), checked.UsesBuiltinBool(), nil
 }

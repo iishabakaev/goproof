@@ -29,6 +29,17 @@ type Condition struct {
 	Uses      map[*ast.Ident]types.Object
 }
 
+// UsesBuiltinBool distinguishes the predeclared constants from parameters,
+// results and package constants with the same spelling.
+func (c *Condition) UsesBuiltinBool() bool {
+	for _, obj := range c.Uses {
+		if obj == types.Universe.Lookup("true") || obj == types.Universe.Lookup("false") {
+			return true
+		}
+	}
+	return false
+}
+
 // Check checks one parsed condition against a supported Go signature.
 // Both kinds read parameters at entry. Ensures also binds every result
 // variable to the corresponding return value.

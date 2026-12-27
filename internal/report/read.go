@@ -92,7 +92,7 @@ func checkShape(dec *json.Decoder, t reflect.Type, key string) error {
 				}
 				continue
 			}
-			if !seen[name] && name != "receiver" && name != "kind" {
+			if !seen[name] && name != "receiver" && name != "kind" && name != "builtinBooleans" {
 				return fmt.Errorf("missing key %q", name)
 			}
 		}
@@ -106,6 +106,9 @@ func checkShape(dec *json.Decoder, t reflect.Type, key string) error {
 			}
 		}
 	default:
+		if key == "builtinBooleans" && v != true {
+			return fmt.Errorf("invalid builtinBooleans confirmation")
+		}
 		if key == "kind" && v != "safe" {
 			return fmt.Errorf("invalid goal kind %q", v)
 		}
