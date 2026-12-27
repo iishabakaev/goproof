@@ -3,6 +3,7 @@
 The end-to-end tests use the same tools and network as check_guide.py.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 
 import check_guide as guide
 
@@ -73,7 +75,13 @@ exit 99
         )
         self.run_checker(
             0,
-            "examples run: 42",
+            "examples run: 51",
+            "rules expected=0/workshop actual=0/workshop",
+            "empty-slot expected=1/empty-slot actual=1/empty-slot",
+            "replay-slot expected=1/slot-failure actual=1/slot-failure",
+            "restore-rules expected=0/workshop actual=0/workshop",
+            "span386 expected=0/workshop actual=0/workshop",
+            "span64 expected=0/workshop actual=0/workshop",
             "install expected=0/ok actual=0/ok",
             "embed expected=0/api-proven actual=0/api-proven",
             "empty-selection expected=1/api-empty actual=1/api-empty",
@@ -225,6 +233,149 @@ summary: Proven functions=1 open=0 incomplete=false
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 guide.check_output(self.root, name, kind, output)
+
+
+class Edit(NamedTuple):
+    before: str
+    after: str
+    inputs: str
+    want: str
+    got: str
+    decisions: str
+    return_offset: int  # Relative to the func line.
+    failed: list[int]  # One-based ensures numbers.
+
+
+class WorkshopTests(unittest.TestCase):
+    # Pin only for replay. With unrestricted inputs Backup can also exceed spare.
+    cases = {
+        "Percent": Edit("return x", "return 0", "x=42", "42", "0", "FF", 7, [4]),
+        "SeatsLeft": Edit("return 0", "return booked - seats", "seats=8 booked=10",
+                          "0", "2", "T", 2, [3]),
+        "CanEdit": Edit("if locked", "if locked && !owner", "owner=true editor=false locked=true",
+                        "false", "true", "F", 4, [1]),
+        "Order": Edit("if cancelled", "if cancelled && !sent", "paid=true sent=true cancelled=true",
+                      "3", "2", "FT", 5, [1]),
+        "Overlap": Edit("if a == b || c == d", "if a == b", "a=1 b=5 c=3 d=3",
+                        "false", "true", "F", 4, [1]),
+        "Withdraw": Edit("cost > stock-floor", "cost >= stock-floor", "stock=10 floor=4 cost=6",
+                         "4", "10", "T", 2, [2]),
+        "CanSpan": Edit("return a >= gap-b", "return a+b >= gap", "a=MaxInt b=1 gap=MaxInt",
+                        "true", "false", "", 1, [1]),
+        "Backup": Edit("return need - local", "return need", "need=5 local=3 spare=6 split=true",
+                       "2", "5", "FTT", 6, [3]),
+        "Advance": Edit("if step == 1 && publish", "if publish",
+                        "step=0 review=true publish=true veto=false", "1", "2", "FFT", 8, [2, 5]),
+        "Batch": Edit(" || (!rush && quota < low)", "",
+                      "free=8 quota=2 low=3 high=6 rush=false hold=false", "8", "6", "FT", 5, [4]),
+    }
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = self.root / "rules.go"
+        (self.root / "go.mod").write_text("module example.org/workshop\n\ngo 1.26.0\n")
+        self.cli = self.root / "goproof"
+        subprocess.run(["go", "build", "-o", self.cli, "./cmd/goproof"], check=True)
+
+    def verify(self, arch, source, status):
+        self.source.write_text(source)
+        result = subprocess.run(
+            [self.cli, "-json", "."], cwd=self.root, capture_output=True, text=True,
+            env=dict(os.environ, GOWORK="off", GOOS="linux", GOARCH=arch, CGO_ENABLED="0"),
+        )
+        self.assertEqual(result.returncode, 0 if status == "Proven" else 1, result.stdout + result.stderr)
+        doc = json.loads(result.stdout)
+        self.assertEqual((doc["status"], doc["incomplete"], doc["counts"]["open"]), (status, False, 0))
+        build = doc["build"]
+        self.assertEqual((build["goos"], build["goarch"], build["intBits"], build["cgo"]),
+                         ("linux", arch, 32 if arch == "386" else 64, False))
+        package, = doc["packages"]
+        return package["functions"]
+
+    def check_replay(self, fn, lines, maximum):
+        edit = self.cases[fn["name"]]
+        failed = [i for i, g in enumerate(fn["goals"], 1) if g["status"] == "Violated"]
+        self.assertEqual(failed, edit.failed)
+        for i in edit.failed:
+            goal = fn["goals"][i - 1]
+            pos = goal["pos"]
+            self.assertEqual((pos["file"], pos["byte"]), ("rules.go", 1))
+            self.assertEqual(lines[pos["line"] - 1], "//proof:ensures " + goal["expr"])
+            witness, = goal["witnesses"]
+            values = [f'{v["name"]}={v["value"]}'.lower() for v in witness["inputs"]]
+            self.assertEqual(" ".join(values), edit.inputs.replace("MaxInt", maximum))
+            self.assertEqual(str(witness["result"]).lower(), edit.got)
+            branches = witness["branches"]
+            self.assertEqual([b["taken"] for b in branches], [c == "T" for c in edit.decisions])
+            for branch in branches:
+                pos = branch["pos"]
+                self.assertEqual(lines[pos["line"] - 1][pos["byte"] - 1:], branch["expr"] + " {")
+            line = fn["pos"]["line"] + edit.return_offset
+            column = lines[line - 1].index("return ") + 1
+            self.assertEqual(witness["returnPos"], {"file": "rules.go", "line": line, "byte": column})
+
+    def mutations(self, source):
+        page = Path(guide.WORKSHOP).read_text()
+        tests = Path(shutil.copy("examples/workshop/rules_test.go", self.root)).read_text()
+        original = source.split("\n\n")
+        self.assertEqual(len(original), len(self.cases) + 1)
+        broken, pinned = [original[0]], [original[0]]
+        for (name, edit), block in zip(self.cases.items(), original[1:]):
+            contract, signature, body = block.partition("func " + name + "(")
+            self.assertTrue(signature, name)
+            self.assertEqual(body.count(edit.before), 1, name)
+            args = ", ".join(pair.split("=")[1] for pair in edit.inputs.split())
+            call = f"{name}({args})"
+            self.assertIn(f"`{call}`", page)
+            self.assertIn(f"`{edit.before.strip()}`", page)
+            if edit.after:
+                self.assertIn(f"`{edit.after}`", page)
+            self.assertIn(call.replace("MaxInt", "math.MaxInt"), tests)
+            edited = contract + signature + body.replace(edit.before, edit.after)
+            broken.append(edited)
+            pin = " && ".join(pair.replace("=", " == ") for pair in edit.inputs.split())
+            pinned.append("//proof:requires " + pin + "\n" + edited)
+        return "\n\n".join(broken), pinned
+
+    def test_workshop(self):
+        # Call both versions with the host toolchain, including the host's MaxInt.
+        source = Path("examples/workshop/rules.go").read_text()
+        bad, pinned = self.mutations(source)
+        for code, text in ((1, bad), (0, source)):
+            self.source.write_text(text)
+            run = subprocess.run(["go", "test", "-count=1", "."], cwd=self.root, capture_output=True,
+                                 text=True, env=dict(os.environ, GOWORK="off"))
+            self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+            if code:
+                for name, edit in self.cases.items():
+                    label = "Overlap(1, 5, 3, 3)" if name == "Overlap" else name
+                    self.assertIn(f"{label} = {edit.got}, want {edit.want}", run.stdout)
+
+        # Keep only the range promise and return zero for every input.
+        weak = source.splitlines()[:3] + ["func Percent(x int) (p int) { return 0 }", ""]
+        for arch, maximum in (("386", "2147483647"), ("amd64", "9223372036854775807")):
+            with self.subTest(arch=arch):
+                percent, = self.verify(arch, "\n".join(weak), "Proven")
+                self.assertEqual([g["expr"] for g in percent["goals"]], ["0 <= p && p <= 100"])
+                good = self.verify(arch, source, "Proven")
+                self.assertEqual([fn["name"] for fn in good], list(self.cases))
+                self.assertEqual(sum(len(fn["goals"]) for fn in good), 37)
+                free = self.verify(arch, bad, "Violated")
+                self.assertEqual([fn["name"] for fn in free], list(self.cases))
+                for fn in free:
+                    failed = [i for i, g in enumerate(fn["goals"], 1) if g["status"] == "Violated"]
+                    self.assertEqual(failed, [1, 3] if fn["name"] == "Backup" else self.cases[fn["name"]].failed)
+                fixed = "\n\n".join(pinned).replace("MaxInt", maximum)
+                replay = self.verify(arch, fixed, "Violated")
+                self.assertEqual([fn["name"] for fn in replay], list(self.cases))
+                for fn in replay:
+                    with self.subTest(function=fn["name"]):
+                        self.check_replay(fn, fixed.splitlines(), maximum)
+
+        span = next(block for block in pinned if "func CanSpan(" in block)
+        self.verify("amd64", "package workshop\n\n" + span.replace("MaxInt", "2147483647"), "Proven")
 
 
 if __name__ == "__main__":

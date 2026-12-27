@@ -16,7 +16,7 @@ from xml.etree import ElementTree
 
 ORIGIN = "https://iishabakaev.github.io"
 PREFIX = "/goproof/"
-PAGES = ("", "guide/", "guide/quickstart/", "guide/contracts/", "guide/cli/",
+PAGES = ("", "guide/", "guide/quickstart/", "guide/contracts/", "guide/examples/", "guide/cli/",
          "guide/library/", "guide/golangci-lint/")
 ASSETS = ("site.css", "mark.svg", "preview.png", "sitemap.xml")
 

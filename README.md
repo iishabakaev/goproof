@@ -179,6 +179,7 @@ Browse the [full guide](docs/guide/README.md) or jump to a task.
 | Task | Guide |
 | --- | --- |
 | Check a function in your own package | [Write a contract](docs/guide/contracts.md) |
+| Practice with access rules, integer overflow and quotas | [Ten worked examples](docs/guide/examples.md) |
 | Embed the verifier in a Go application | [Go API and examples](docs/guide/library.md) |
 | Reproduce a failure and test the fix | [Break and fix Allocate](docs/guide/quickstart.md#3-break-the-rejection-branch) |
 | Check multiple targets or diagnose a failed run | [CLI flags and exit codes](docs/guide/cli.md) |

@@ -33,7 +33,7 @@ nav a, footer a { text-decoration: none; }
 nav a:hover, footer a:hover { text-decoration: underline; }
 .top, .sections, .brand, footer > div { display: flex; align-items: center; }
 .top { justify-content: space-between; min-height: 4.75rem; font-size: .96rem; font-weight: 550; }
-.top a { color: var(--ink); }
+.top a { color: var(--ink); white-space: nowrap; }
 .brand { gap: .55rem; font-size: 1.52rem; letter-spacing: -.05em; font-weight: 750; }
 .brand:hover, .github:hover { text-decoration: none; }
 .sections { gap: clamp(1.25rem, 3vw, 2.4rem); }
@@ -144,6 +144,7 @@ footer a:first-child { margin-right: auto; color: var(--ink); font-weight: 700; 
 .scope li a::after { content: " →"; }
 
 /* Guide */
+.guide pre .language-go { white-space: pre-wrap; tab-size: 4; }
 .guide { display: grid; grid-template-columns: minmax(0, 49rem) minmax(0, 16rem); gap: 7%; padding-block: 3rem 4rem; }
 .trail, .pager { display: flex; gap: 1rem; font-size: .92rem; }
 .trail > * + *::before { content: "/"; margin-right: 1rem; color: #799692; }
@@ -161,6 +162,8 @@ td:first-child:nth-last-child(2) code { white-space: nowrap; }
 
 @media (max-width: 60rem) {
   .wrap { max-width: 44rem; }
+  .top { font-size: .88rem; }
+  .sections { gap: .8rem; }
   .split, .guide { grid-template-columns: 100%; gap: 2rem; padding-block: 2.5rem; }
   .intro h1 { font-size: clamp(2rem, 8.25vw, 3.5rem); }
   .intro h1 + p { max-width: none; }
@@ -194,6 +197,6 @@ td:first-child:nth-last-child(2) code { white-space: nowrap; }
   /* Break long directives after the eight-character //proof: prefix. */
   td:first-child:nth-last-child(3) code { display: inline-block; max-width: 8ch; box-sizing: content-box; }
 }
-@media (max-width: 22rem) {
-  .sections { column-gap: .35rem; font-size: .82rem; }
+@media (max-width: 28rem) {
+  .sections { display: grid; grid-template-columns: repeat(4, auto); }
 }

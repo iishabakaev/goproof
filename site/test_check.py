@@ -20,6 +20,7 @@ class SiteTest(unittest.TestCase):
 
     def test_artifact(self):
         cases = [
+            ("guide/examples/index.html", None, None, "guide/examples/: HTTP 404"),
             ("guide/library/index.html", None, None, "guide/library/: HTTP 404"),
             ("guide/golangci-lint/index.html", None, None, "guide/golangci-lint/: HTTP 404"),
             ("guide/cli/index.html", "#overflow-on-two-targets", "#absent",
@@ -52,7 +53,7 @@ class SiteTest(unittest.TestCase):
         ]
         with TemporaryDirectory() as tmp:
             self.root = shutil.copytree(Path("public/goproof"), Path(tmp) / "goproof")
-            self.check(0, "7 pages")
+            self.check(0, "8 pages")
             for name, old, new, error in cases:
                 with self.subTest(error=error):
                     path = self.root / name
@@ -73,7 +74,7 @@ class SiteTest(unittest.TestCase):
                             path.unlink()
                         else:
                             path.write_text(original)
-                    self.check(0, "7 pages")
+                    self.check(0, "8 pages")
 
 
 if __name__ == "__main__":
