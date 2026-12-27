@@ -85,7 +85,7 @@ func compareGo[I int32 | int64](t *testing.T, arch string, maxInt I) {
 				req := []bool{u >= 0, l >= u, a >= 0}
 				goals := []bool{want <= l, want >= u, !fits || sum.Cmp(big.NewInt(int64(want))) == 0, fits || want == u}
 				got := run(t, f, Integer(int64(u)), Integer(int64(l)), Integer(int64(a)))
-				if got.Result != Integer(int64(want)) || got.Return != ret || !slices.Equal(got.Path, []Branch{{branch, taken}}) ||
+				if got.Results[0] != Integer(int64(want)) || got.Return != ret || !slices.Equal(got.Path, []Branch{{branch, taken}}) ||
 					!slices.Equal(got.Requires, req) || !slices.Equal(got.Ensures, goals) {
 					t.Fatalf("w=%d Allocate%v: want %d branch=%t return=%v requires=%v ensures=%v, got %+v", f.IntBits, in, want, taken, ret, req, goals, got)
 				}
@@ -123,11 +123,53 @@ func Neg(x int) (r int) { return -x }`, func(x I) I { return -x }},
 					goals = []bool{x != minInt}
 				}
 				got := run(t, f, Integer(int64(x)))
-				if got.Result != Integer(int64(want)) || !slices.Equal(got.Requires, req) || !slices.Equal(got.Ensures, goals) {
+				if got.Results[0] != Integer(int64(want)) || !slices.Equal(got.Requires, req) || !slices.Equal(got.Ensures, goals) {
 					t.Fatalf("w=%d %s(%d): want %d requires=%v ensures=%v, got %+v", f.IntBits, f.Decl.Name, x, want, req, goals, got)
 				}
 			}
 			t.Logf("w=%d %s: %d calls", f.IntBits, f.Decl.Name, len(edges))
 		})
+	}
+}
+
+func TestGoAssignments(t *testing.T) {
+	t.Run("386", func(t *testing.T) { compareAssignments[int32](t, "386", math.MaxInt32) })
+	t.Run("amd64", func(t *testing.T) { compareAssignments[int64](t, "amd64", math.MaxInt64) })
+}
+
+func compareAssignments[I int32 | int64](t *testing.T, arch string, max I) {
+	f := load(t, arch, `type Pair struct{X,Y int}
+//proof:ensures r.Y == p.X
+//proof:ensures r.X == p.Y + 1
+func F(p Pair)(r Pair,flag bool){
+ var (q = p; y = q.Y+1)
+ p,p.Y=Pair{X:y},q.X
+ if n:=p.X+p.Y;n<0 {r,flag=p,true} else {r.X,r.Y=y,q.X}
+ return
+}`)
+	type pair struct{ X, Y I }
+	trusted := func(p pair) (r pair, flag bool) {
+		var (
+			q = p
+			y = q.Y + 1
+		)
+		p, p.Y = pair{X: y}, q.X
+		if n := p.X + p.Y; n < 0 {
+			r, flag = p, true
+		} else {
+			r.X, r.Y = y, q.X
+		}
+		return
+	}
+	edges := []I{-max - 1, -1, 0, 1, max}
+	for _, x := range edges {
+		for _, y := range edges {
+			r, flag := trusted(pair{x, y})
+			got := run(t, f, Integer(int64(x)), Integer(int64(y)))
+			want := []Value{Integer(int64(r.X)), Integer(int64(r.Y)), Boolean(flag)}
+			if !slices.Equal(got.Results, want) || len(got.Path) != 1 || got.Path[0].Taken != flag || !slices.Equal(got.Ensures, []bool{true, y != max}) {
+				t.Fatalf("%v,%v: %+v want %v", x, y, got, want)
+			}
+		}
 	}
 }

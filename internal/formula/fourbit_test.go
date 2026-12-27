@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iishabakaev/goproof/internal/paths"
 	"github.com/iishabakaev/goproof/internal/solver"
 	"github.com/iishabakaev/goproof/internal/testdata/fourbit"
 )
@@ -62,12 +63,12 @@ func checkRows(t *testing.T, e *Encoder, rows []fourbit.Row) {
 	yes := must(e.Branch(ctx, branch.Cond, true))
 	no := must(e.Branch(ctx, branch.Cond, false))
 	bind := func(stmt ast.Stmt, name string) string {
-		ret := must(e.Return(ctx, stmt.(*ast.ReturnStmt).Results[0]))
-		return strings.ReplaceAll(ret, e.Output.Name, name)
+		ret := must(e.bindReturn(ctx, &bindings{}, stmt.(*ast.ReturnStmt).Results))
+		return strings.ReplaceAll(ret, e.Outputs[0].Name, name)
 	}
 	// The guards are observed separately, even when both returns agree.
 	header := e.Header + bind(branch.Body.List[0], "outYes") + bind(stmts[1], "outNo") +
-		e.Output.declaration(e.linear) + fmt.Sprintf("(assert (= %s (ite %s outYes outNo)))\n", e.Output.Name, yes)
+		e.Outputs[0].declaration(e.linear) + fmt.Sprintf("(assert (= %s (ite %s outYes outNo)))\n", e.Outputs[0].Name, yes)
 
 	var script strings.Builder
 	var variables []solver.Variable
@@ -110,7 +111,7 @@ func checkRows(t *testing.T, e *Encoder, rows []fourbit.Row) {
 		}
 		probe("if "+types.ExprString(branch.Cond), term{yes, 0}, row.Taken)
 		probe("fallthrough", term{no, 0}, !row.Taken)
-		probe("return", term{e.Output.Name, e.Output.Bits}, row.Result)
+		probe("return", term{e.Outputs[0].Name, e.Outputs[0].Bits}, row.Result)
 		probe("P", term{e.P, 0}, !slices.Contains(row.Requires, false))
 		for j, c := range e.fn.Requires {
 			probe(c.Directive.Text, term{must(e.condition(ctx, c.Checked)), 0}, row.Requires[j])
@@ -142,6 +143,91 @@ func checkRows(t *testing.T, e *Encoder, rows []fourbit.Row) {
 				actual = value.Int
 			}
 			t.Fatalf("w=4 %s%v %s: want %v, got %v", e.fn.Decl.Name, c.inputs, c.label, c.want, actual)
+		}
+	}
+}
+
+// Check every guard and every result leaf against an independent four-bit
+// truth table. Both symbolic paths are total, even for inputs off that path.
+func TestFourBitState(t *testing.T) {
+	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
+		t.Skip("requires real Z3")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	f := target(t, 32, `type T struct{N int; Sign bool}
+//proof:ensures r.N == x+1 && old == x
+func F(x int)(r T,old int){
+ x,prev:=x+1,x
+ if y:=x+x; y<0 {r.Sign=true; x=y}
+ old,r.N=prev,x
+ return
+}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for _, linear := range []bool{false, true} {
+		e, err := newEncoder(ctx, f, 4, linear)
+		if err != nil {
+			t.Fatal(err)
+		}
+		number := func(v int) string {
+			if linear {
+				return integer(int64(v))
+			}
+			return fmt.Sprintf("(_ bv%d 4)", v&15)
+		}
+		var script strings.Builder
+		var vars []solver.Variable
+		var expected []any
+		goal, err := e.Goal(ctx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = paths.Walk(ctx, f, func(p paths.Path) error {
+			guard, bind, err := e.Path(ctx, p)
+			if err != nil {
+				return err
+			}
+			for x := -8; x < 8; x++ {
+				prefix := fmt.Sprintf("p%d_", len(vars))
+				rename := strings.NewReplacer("out", prefix+"out", "arg", prefix+"arg")
+				script.WriteString(rename.Replace(e.Header + bind))
+				fmt.Fprintf(&script, "(assert (= %sarg0 %s))\n", prefix, number(x))
+				for _, test := range []struct{ name, expr string }{{"edge", guard}, {"goal", goal}} {
+					fmt.Fprintf(&script, "(declare-const %s%s Bool)\n(assert (= %s%s %s))\n", prefix, test.name, prefix, test.name, rename.Replace(test.expr))
+					vars = append(vars, solver.Variable{Name: prefix + test.name})
+				}
+				for _, s := range e.Outputs {
+					vars = append(vars, solver.Variable{Name: prefix + s.Name, Width: s.Bits})
+				}
+				wrap := func(x int) int { return (x+8)&15 - 8 }
+				a := wrap(x + 1)
+				b := wrap(2 * a)
+				taken := p.Branches[0].Taken
+				if taken {
+					a = b
+				}
+				expected = append(expected, (b < 0) == taken, a == x+1, a, taken, x)
+			}
+			return nil
+		})
+		if err != nil || len(vars) != 160 {
+			t.Fatal(err, len(vars))
+		}
+		var got solver.Result
+		if linear {
+			err = solver.WithSession(ctx, "", func(s *solver.Session) { got, _ = s.Query(script.String(), vars) })
+		} else {
+			got, err = solver.Query(ctx, script.String(), vars)
+		}
+		if err != nil || got.Status != solver.Sat {
+			t.Fatal(linear, err, got)
+		}
+		for i, s := range vars {
+			v, ok := got.Values[s.Name]
+			if !ok || !fourbit.Equal(expected[i], v.Int, v.Bool) {
+				t.Fatalf("linear %t %s: got %+v want %v", linear, s.Name, v, expected[i])
+			}
 		}
 	}
 }

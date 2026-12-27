@@ -5,9 +5,10 @@
 // platform-specific module includes Z3. Standard builds use z3 on PATH.
 // The verifier models Go int operations at the target width and evaluates
 // contract arithmetic exactly. Supported scalar values include int, bool,
-// string and defined types with those underlying types. Direct fields of
-// supported named structure inputs are read by value. String equality is
-// byte-for-byte. The verifier does not check callers' preconditions.
+// string and defined types with those underlying types. Supported structures
+// are copied by value. Contracts refer to parameters at entry and to the
+// named results at return, even after assignments in the body. String
+// equality is byte-for-byte. The verifier does not check callers' preconditions.
 //
 // Use [report.Document.Proven] to require at least one goal and a complete
 // proof. Use [NewAnalyzer] for diagnostics in a go/analysis driver.
@@ -78,7 +79,7 @@ func Check(ctx context.Context, cfg Config, patterns ...string) (report.Document
 // budget expires immediately. Drivers may suppress diagnostics and packages
 // without contracts produce none. Include the driver's source reader,
 // diagnostic callback and type information, including file scopes for
-// imports and selections for field reads. Use [Check] to require a proof.
+// imports and selections for field access. Use [Check] to require a proof.
 func NewAnalyzer(budget time.Duration) *analysis.Analyzer {
 	return analyzer.New(budget, nil)
 }

@@ -207,11 +207,22 @@ func jsonFunction(f Function, bits int) (JSONFunction, error) {
 	if recv := sig.Recv(); recv != nil {
 		fn.Receiver = types.TypeString(recv.Type(), types.RelativeTo(recv.Pkg()))
 	}
-	if src.Status != targets.Skipped && sig.Recv() == nil && sig.TypeParams().Len() == 0 && !sig.Variadic() && sig.Results().Len() == 1 && sig.Results().At(0).Name() != "" {
-		r := sig.Results().At(0)
-		fn.Signature = &JSONSignature{Inputs: []JSONParameter{}, Result: JSONParameter{Name: r.Name(), Type: r.Type().String()}}
+	if src.Status != targets.Skipped && sig.Recv() == nil && sig.TypeParams().Len() == 0 && !sig.Variadic() && sig.Results().Len() > 0 {
+		fn.Signature = &JSONSignature{Inputs: []JSONParameter{}}
 		for p := range sig.Params().Variables() {
 			fn.Signature.Inputs = append(fn.Signature.Inputs, JSONParameter{Name: p.Name(), Type: p.Type().String()})
+		}
+		for r := range sig.Results().Variables() {
+			if r.Name() == "" {
+				fn.Signature = nil
+				break
+			}
+			param := JSONParameter{Name: r.Name(), Type: r.Type().String()}
+			if sig.Results().Len() == 1 {
+				fn.Signature.Result = param
+			} else {
+				fn.Signature.Results = append(fn.Signature.Results, param)
+			}
 		}
 	}
 	for _, issue := range src.Diagnostics {
@@ -295,11 +306,23 @@ func jsonInput(in witness.Input, bits int) (JSONInput, error) {
 }
 
 func jsonWitness(f targets.Function, w *witness.Witness, bits int) (JSONWitness, error) {
-	result, err := jsonValue(w.Result, bits)
-	if err != nil {
-		return JSONWitness{}, err
+	if len(w.Results) != f.Signature.Results().Len() {
+		return JSONWitness{}, fmt.Errorf("wrong witness result count")
 	}
-	out := JSONWitness{Inputs: []JSONInput{}, Branches: []JSONBranch{}, ReturnPos: position(w.ReturnPos), Result: result}
+	out := JSONWitness{Inputs: []JSONInput{}, Branches: []JSONBranch{}, ReturnPos: position(w.ReturnPos)}
+	results := make([]any, len(w.Results))
+	for i, r := range w.Results {
+		v, err := jsonInput(r, bits)
+		if err != nil {
+			return JSONWitness{}, err
+		}
+		results[i] = v.Value
+	}
+	if len(results) == 1 {
+		out.Result = results[0]
+	} else {
+		out.Result = results
+	}
 	values := make(map[string]witness.Input, len(w.Inputs))
 	for _, in := range w.Inputs {
 		values[in.Name] = in

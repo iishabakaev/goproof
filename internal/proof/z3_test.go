@@ -68,7 +68,7 @@ func F(x int)(r int) {
 	if len(pairs) != 2 || pairs[0].Status != Candidate || pairs[1].Status != Closed {
 		t.Fatal(pairs)
 	}
-	if c := pairs[0].Candidate; c.Inputs[0].Int >= 0 || c.Result != concrete.Integer(-1) {
+	if c := pairs[0].Candidate; c.Inputs[0].Int >= 0 || c.Results[0] != concrete.Integer(-1) {
 		t.Fatal(c)
 	}
 }
@@ -134,7 +134,7 @@ func F(ok bool, x int)(r int){ return x+1 }
 			}
 			c := pairs[0].Candidate
 			if c.Goal != f.Goals[0].Key || c.Path.Return != f.Decl.Body.List[0] || len(c.Path.Branches) != 0 ||
-				!slices.Equal(c.Inputs, []concrete.Value{concrete.Boolean(true), concrete.Integer(max)}) || c.Result != concrete.Integer(-max-1) {
+				!slices.Equal(c.Inputs, []concrete.Value{concrete.Boolean(true), concrete.Integer(max)}) || c.Results[0] != concrete.Integer(-max-1) {
 				t.Fatal(c)
 			}
 		})

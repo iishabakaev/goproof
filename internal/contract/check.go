@@ -27,8 +27,8 @@ type Condition struct {
 }
 
 // Check checks one parsed condition against a supported Go signature.
-// Requires reads parameters at entry. Ensures reads them at exit and
-// binds the result variable to the actual return value.
+// Both kinds read parameters at entry. Ensures also binds every result
+// variable to the corresponding return value.
 func Check(expr ast.Expr, d Directive, sig *types.Signature, fset *token.FileSet) (*Condition, error) {
 	return CheckInScope(expr, d, sig, fset, types.Universe)
 }
@@ -43,8 +43,9 @@ func CheckInScope(expr ast.Expr, d Directive, sig *types.Signature, fset *token.
 			Types: make(map[ast.Expr]types.BasicKind),
 			Uses:  make(map[*ast.Ident]types.Object),
 		},
-		fset:  fset,
-		names: make(map[string]*types.Var),
+		fset:    fset,
+		names:   make(map[string]*types.Var),
+		results: make(map[string]*types.Var),
 	}
 	if d != Requires && d != Ensures {
 		return nil, c.invalid(expr, "unknown directive %q", d)
@@ -54,8 +55,11 @@ func CheckInScope(expr ast.Expr, d Directive, sig *types.Signature, fset *token.
 			c.names[v.Name()] = v
 		}
 	}
-	if sig.Results().Len() == 1 {
-		c.result = sig.Results().At(0)
+	for v := range sig.Results().Variables() {
+		if v.Name() != "_" {
+			c.results[v.Name()] = v
+		}
+		c.pkg = v.Pkg()
 	}
 	if _, err := c.expect(expr, types.Bool); err != nil {
 		return nil, err
@@ -65,10 +69,11 @@ func CheckInScope(expr ast.Expr, d Directive, sig *types.Signature, fset *token.
 
 type checker struct {
 	Condition
-	scope  *types.Scope
-	fset   *token.FileSet
-	names  map[string]*types.Var
-	result *types.Var
+	scope   *types.Scope
+	fset    *token.FileSet
+	names   map[string]*types.Var
+	results map[string]*types.Var
+	pkg     *types.Package
 }
 
 func (c *checker) invalid(e ast.Expr, format string, args ...any) error {
@@ -77,11 +82,11 @@ func (c *checker) invalid(e ast.Expr, format string, args ...any) error {
 
 func (c *checker) lookup(id *ast.Ident) (types.Object, error) {
 	var obj types.Object
-	if c.result != nil && id.Name != "_" && id.Name == c.result.Name() {
+	if result := c.results[id.Name]; result != nil {
 		if c.Directive == Requires {
 			return nil, c.invalid(id, "result %q is unavailable in requires", id.Name)
 		}
-		obj = c.result
+		obj = result
 	} else if v := c.names[id.Name]; v != nil {
 		obj = v
 	} else {
@@ -127,7 +132,7 @@ func (c *checker) selector(n *ast.SelectorExpr) (types.Type, error) {
 			return nil, err
 		}
 	}
-	obj, index, indirect := types.LookupFieldOrMethod(t, false, c.result.Pkg(), n.Sel.Name)
+	obj, index, indirect := types.LookupFieldOrMethod(t, false, c.pkg, n.Sel.Name)
 	field, ok := obj.(*types.Var)
 	if !ok || !field.IsField() || len(index) != 1 || indirect || n.Sel.Name == "_" {
 		return nil, c.invalid(n.Sel, "unknown or inaccessible field %q", n.Sel.Name)

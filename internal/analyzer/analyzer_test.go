@@ -37,7 +37,7 @@ func check(t testing.TB, a *analysis.Analyzer, src string, want ...string) {
 		Analyzer: a, Fset: fs, Files: []*ast.File{tree}, TypesSizes: types.SizesFor("gc", "amd64"),
 		TypesInfo: &types.Info{
 			Defs: make(map[*ast.Ident]types.Object), Uses: make(map[*ast.Ident]types.Object),
-			Types: make(map[ast.Expr]types.TypeAndValue),
+			Types: make(map[ast.Expr]types.TypeAndValue), Selections: make(map[*ast.SelectorExpr]*types.Selection),
 		},
 		ReadFile: func(name string) ([]byte, error) {
 			if name != "p.go" {
@@ -352,4 +352,24 @@ func TestConstantChangesAcrossPasses(t *testing.T) {
 			check(t, a, source(good))
 		})
 	}
+}
+
+func TestLocalDependenciesAcrossPasses(t *testing.T) {
+	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
+		t.Skip("requires real Z3")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	const body = `
+//proof:ensures r == 1
+func Field()(r int){p:=T{1,2}; return p.A}
+//proof:ensures r == 1
+func Const()(r int){n:=limit; return n}
+`
+	a := New(10*time.Second, nil)
+	good := "package p\ntype T struct{A,B int}\nconst limit=1" + body
+	bad := "package p\ntype T struct{B,A int}\nconst limit=2" + body
+	check(t, a, good)
+	check(t, a, bad, "p.go:4:1: Violated p.Field r == 1 r=2", "p.go:6:1: Violated p.Const r == 1 r=2")
+	check(t, a, good)
 }

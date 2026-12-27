@@ -1,5 +1,5 @@
 // Package formula translates Ready functions to SMT-LIB terms.
-// The caller combines branches and selects assertions for each solver query.
+// The caller combines path guards and selects assertions for each query.
 package formula
 
 import (
@@ -37,15 +37,17 @@ func (s Symbol) declaration(linear bool) string {
 	return fmt.Sprintf("(declare-const %s %s)\n", s.Name, sort)
 }
 
+// Encoder keeps the function's entry and return symbols separate from
+// the mutable state used to encode an individual path.
 type Encoder struct {
-	Header string   // input declarations and domain, the solver sets the logic
-	Inputs []Symbol // scalar leaves in fn.Inputs order
-	Output Symbol
-	P      string // conjunction of requires
+	Header  string   // input declarations and domain, the solver sets the logic
+	Inputs  []Symbol // scalar leaves in fn.Inputs order
+	Outputs []Symbol // scalar leaves in fn.Outputs order
+	P       string   // conjunction of requires
 
 	fn            targets.Function
 	width         int
-	names         map[subset.Place]Symbol
+	names         map[subset.Place]term // contract snapshot, cloned for each path
 	strings       stringTable
 	linear        bool
 	half, modulus string
@@ -72,7 +74,7 @@ func newEncoder(ctx context.Context, fn targets.Function, width int, linear bool
 	if fn.Status != targets.Ready {
 		return nil, fmt.Errorf("function is not ready")
 	}
-	e := &Encoder{fn: fn, width: width, names: make(map[subset.Place]Symbol), linear: linear}
+	e := &Encoder{fn: fn, width: width, names: make(map[subset.Place]term), linear: linear}
 	if err := e.collectStrings(ctx); err != nil {
 		return nil, err
 	}
@@ -97,7 +99,7 @@ func newEncoder(ctx context.Context, fn targets.Function, width int, linear bool
 		}
 		s := symbol("arg"+strconv.Itoa(len(e.Inputs)), leaf.Kind)
 		e.Inputs = append(e.Inputs, s)
-		e.names[leaf.Place] = s
+		e.names[leaf.Place] = term{s.Name, s.Bits}
 		b.WriteString(s.declaration(linear))
 		if s.Kind == types.String {
 			b.WriteString(e.stringDomain(s))
@@ -106,9 +108,15 @@ func newEncoder(ctx context.Context, fn targets.Function, width int, linear bool
 		}
 	}
 	e.Header = b.String()
-	result := fn.Signature.Results().At(0)
-	e.Output = symbol("out", subset.Kind(result.Type()))
-	e.names[subset.Place{Root: result}] = e.Output
+	for i, leaf := range fn.Outputs {
+		name := "out"
+		if len(fn.Outputs) > 1 {
+			name += strconv.Itoa(i)
+		}
+		s := symbol(name, leaf.Kind)
+		e.Outputs = append(e.Outputs, s)
+		e.names[leaf.Place] = term{s.Name, s.Bits}
+	}
 	parts := make([]string, 0, len(fn.Requires))
 	for _, r := range fn.Requires {
 		p, err := e.condition(ctx, r.Checked)
@@ -117,14 +125,7 @@ func newEncoder(ctx context.Context, fn targets.Function, width int, linear bool
 		}
 		parts = append(parts, p)
 	}
-	switch len(parts) {
-	case 0:
-		e.P = "true"
-	case 1:
-		e.P = parts[0]
-	default:
-		e.P = "(and " + strings.Join(parts, " ") + ")"
-	}
+	e.P = conjunction(parts)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -146,21 +147,7 @@ func (e *Encoder) Branch(ctx context.Context, x ast.Expr, taken bool) (string, e
 	return t.text, nil
 }
 
-// Return binds Output to the machine expression of one return. Append this
-// fragment once to Header for a goal query. The equality substitutes the same
-// value at every use of the result and makes it available to get-value.
-func (e *Encoder) Return(ctx context.Context, x ast.Expr) (string, error) {
-	t, err := e.expr(ctx, x, nil)
-	if err != nil {
-		return "", err
-	}
-	if t.bits != e.Output.Bits || subset.Kind(e.fn.Package.TypesInfo.TypeOf(x)) != e.Output.Kind {
-		return "", fmt.Errorf("wrong return sort")
-	}
-	return e.Output.declaration(e.linear) + "(assert (= " + e.Output.Name + " " + t.text + "))\n", nil
-}
-
-// Goal returns Q_i in fn.Goals order. Use it with Return for the chosen path.
+// Goal returns Q_i in fn.Goals order, using the entry and output symbols.
 func (e *Encoder) Goal(ctx context.Context, i int) (string, error) {
 	if i < 0 || i >= len(e.fn.Goals) {
 		return "", fmt.Errorf("invalid goal %d", i)
@@ -275,7 +262,17 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 	case *ast.Ident, *ast.SelectorExpr:
 		place, obj := subset.Resolve(n, uses)
 		if s, ok := e.names[place]; ok {
-			return term{s.Name, s.Bits}, nil
+			return s, nil
+		}
+		if sel, ok := n.(*ast.SelectorExpr); ok && c == nil && place.Root == nil && obj == nil {
+			fields, err := e.selection(ctx, sel)
+			if err != nil {
+				return term{}, err
+			}
+			if len(fields) != 1 {
+				return term{}, fmt.Errorf("non-scalar field")
+			}
+			return fields[0], nil
 		}
 		if obj != nil && c != nil {
 			v := obj.Val()

@@ -1,6 +1,7 @@
 package subset
 
 import (
+	"fmt"
 	"go/ast"
 	"go/types"
 )
@@ -16,7 +17,7 @@ func (p Place) Field(field *types.Var) Place {
 	return Place{p.Root, p.Path + "." + field.Name()}
 }
 
-// Leaf is one scalar in parameter and depth-first declaration order.
+// Leaf is one scalar in depth-first declaration order.
 type Leaf struct {
 	Place Place
 	Kind  types.BasicKind
@@ -39,7 +40,9 @@ func Resolve(x ast.Expr, uses map[*ast.Ident]types.Object) (Place, *types.Const)
 			return Place{}, obj
 		case *types.Var:
 			base, _ := Resolve(n.X, uses)
-			return base.Field(obj), nil
+			if base.Root != nil {
+				return base.Field(obj), nil
+			}
 		}
 	}
 	return Place{}, nil
@@ -80,10 +83,10 @@ const (
 
 type layout struct {
 	nodes, pathBytes int
-	inputs           []Leaf
+	leaves           []Leaf
 }
 
-const unsupportedType = "нужны int, bool, string, определённые на них типы или именованные структуры на входе"
+const unsupportedType = "нужны int, bool, string, определённые на них типы или именованные структуры"
 
 func (l *layout) add(p Place, t types.Type, depth int) string {
 	l.nodes++
@@ -92,20 +95,17 @@ func (l *layout) add(p Place, t types.Type, depth int) string {
 		return "превышен лимит развёртывания структуры"
 	}
 	if k := Kind(t); k != types.Invalid {
-		l.inputs = append(l.inputs, Leaf{p, k})
+		l.leaves = append(l.leaves, Leaf{p, k})
 		return ""
 	}
-	// Require a named parameter. Its direct fields may themselves have
-	// inline struct types, which have the same finite value semantics.
+	// A named structure may contain inline structures. Such a field
+	// can in turn be copied into a local variable.
 	switch x := t.(type) {
 	case *types.Named:
 		if x.TypeParams().Len() != 0 {
 			return unsupportedType
 		}
 	case *types.Struct:
-		if depth == 0 {
-			return unsupportedType
-		}
 	default:
 		return unsupportedType
 	}
@@ -122,4 +122,45 @@ func (l *layout) add(p Place, t types.Type, depth int) string {
 		}
 	}
 	return ""
+}
+
+// FunctionLayout retains the expansion budget across the signature and the body.
+// Inputs and Outputs are ordered by variable, then by direct field recursively.
+type FunctionLayout struct {
+	Inputs, Outputs []Leaf
+	budget          layout
+}
+
+// Leaves expands checked storage, including a substructure on the LHS.
+// It must only be used after the function-wide layout check succeeded.
+func Leaves(p Place, t types.Type) ([]Leaf, error) {
+	var l layout
+	if reason := l.add(p, t, 0); reason != "" {
+		return nil, fmt.Errorf("invalid checked layout: %s", reason)
+	}
+	return l.leaves, nil
+}
+
+// Destination handles both roles of a short declaration. Its type is not
+// always recorded in Types. The blank identifier has no storage.
+func Destination(x ast.Expr, info *types.Info) (Place, types.Type) {
+	if id, ok := ast.Unparen(x).(*ast.Ident); ok {
+		if id.Name == "_" {
+			return Place{}, nil
+		}
+		if v, ok := info.Defs[id].(*types.Var); ok {
+			return Place{Root: v}, v.Type()
+		}
+	}
+	p, _ := Resolve(x, info.Uses)
+	return p, info.TypeOf(x)
+}
+
+// Names converts a specification's declared names to assignment destinations.
+func Names(spec *ast.ValueSpec) []ast.Expr {
+	lhs := make([]ast.Expr, len(spec.Names))
+	for i, id := range spec.Names {
+		lhs[i] = id
+	}
+	return lhs
 }

@@ -170,11 +170,71 @@ func typedFunction(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 		return tv.Type != nil && (!mustFold || tv.Value != nil)
 	}
 	constant := func(x ast.Expr) bool { return info.Types[x].Value != nil }
+	declared := func(id *ast.Ident) bool {
+		v, _ := info.Defs[id].(*types.Var)
+		return v != nil && v.Pos() == id.Pos() && v.Pkg() == pass.Pkg && v.Type() != nil && v.Name() == id.Name && info.Uses[id] == nil
+	}
 	var visit func(ast.Node) bool
 	visit = func(n ast.Node) bool {
 		switch x := n.(type) {
-		case *ast.BlockStmt, *ast.IfStmt, *ast.ReturnStmt:
+		case *ast.BlockStmt, *ast.IfStmt, *ast.ReturnStmt, *ast.DeclStmt:
 			return ok
+		case *ast.GenDecl:
+			return ok && x.Tok == token.VAR
+		case *ast.ValueSpec:
+			for _, id := range x.Names {
+				ok = ok && declared(id)
+			}
+			if x.Type != nil {
+				ast.Inspect(x.Type, visit)
+			}
+			for _, value := range x.Values {
+				ast.Inspect(value, visit)
+			}
+			return false
+		case *ast.AssignStmt:
+			for _, lhs := range x.Lhs {
+				id, _ := ast.Unparen(lhs).(*ast.Ident)
+				switch {
+				case x.Tok == token.DEFINE && id != nil:
+					// Neither new nor reused identifiers in := need a Types entry.
+					v, _ := info.Uses[id].(*types.Var)
+					ok = ok && (declared(id) || v != nil && info.Defs[id] == nil && id.Name == v.Name())
+				case id != nil && id.Name == "_":
+				default:
+					ast.Inspect(lhs, visit)
+				}
+			}
+			for _, rhs := range x.Rhs {
+				ast.Inspect(rhs, visit)
+			}
+			return false
+		case *ast.CompositeLit:
+			ok = ok && typed(x, false)
+			if !ok {
+				return false
+			}
+			if _, record := info.TypeOf(x).Underlying().(*types.Struct); !record {
+				return false
+			}
+			if x.Type != nil {
+				ast.Inspect(x.Type, visit)
+			}
+			for _, elt := range x.Elts {
+				if kv, keyed := elt.(*ast.KeyValueExpr); keyed {
+					key, _ := kv.Key.(*ast.Ident)
+					field, _ := info.Uses[key].(*types.Var)
+					ok = ok && key != nil && field != nil && field.IsField() && field.Name() == key.Name
+					elt = kv.Value
+				}
+				ast.Inspect(elt, visit)
+			}
+			return false
+		case *ast.StructType:
+			for _, field := range x.Fields.List {
+				ast.Inspect(field.Type, visit)
+			}
+			return false
 		case *ast.SelectorExpr:
 			obj := info.Uses[x.Sel]
 			_, isConst := obj.(*types.Const)

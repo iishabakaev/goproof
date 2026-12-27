@@ -33,11 +33,11 @@ func TestFourBit(t *testing.T) {
 					ret = branch.Body.List[0]
 				}
 				got, err := evaluate(t.Context(), f, in, 4)
-				if err != nil || got.Result != value(row.Result) || got.Return != ret || !slices.Equal(got.Path, []Branch{{branch, row.Taken}}) ||
+				if err != nil || got.Results[0] != value(row.Result) || got.Return != ret || !slices.Equal(got.Path, []Branch{{branch, row.Taken}}) ||
 					!slices.Equal(got.Requires, row.Requires) || !slices.Equal(got.Ensures, row.Goals) {
 					t.Fatalf("w=4 %s%v: want %v branch=%t return=%v requires=%v ensures=%v, got %+v (%v)", ex.Name, row.Inputs, row.Result, row.Taken, ret, row.Requires, row.Goals, got, err)
 				}
-				vars := map[subset.Place]operand{{Root: f.Signature.Results().At(0)}: asOperand(got.Result)}
+				vars := map[subset.Place]operand{{Root: f.Signature.Results().At(0)}: asOperand(got.Results[0])}
 				for i, v := range in {
 					vars[f.Inputs[i].Place] = asOperand(v)
 				}

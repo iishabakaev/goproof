@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/types"
 	"math"
+	"slices"
 
 	"github.com/iishabakaev/goproof/internal/concrete"
 	"github.com/iishabakaev/goproof/internal/formula"
@@ -13,26 +14,23 @@ import (
 )
 
 func variables(e *formula.Encoder) []solver.Variable {
-	vars := make([]solver.Variable, 0, len(e.Inputs)+1)
-	for _, s := range e.Inputs {
+	vars := make([]solver.Variable, 0, len(e.Inputs)+len(e.Outputs))
+	for _, s := range slices.Concat(e.Inputs, e.Outputs) {
 		vars = append(vars, solver.Variable{Name: s.Name, Width: s.Bits})
 	}
-	return append(vars, solver.Variable{Name: e.Output.Name, Width: e.Output.Bits})
+	return vars
 }
 
 // Keep the model's output for independent replay, even if it is inconsistent
 // with the return expression. Never truncate an out-of-range model value.
 func candidate(ctx context.Context, p Pair, e *formula.Encoder, model map[string]solver.Value) (*witness.Candidate, error) {
-	count := len(e.Inputs) + 1
+	symbols := slices.Concat(e.Inputs, e.Outputs)
+	count := len(symbols)
 	if len(model) != count {
 		return nil, fmt.Errorf("proof: got %d model values, want %d", len(model), count)
 	}
 	values := make([]concrete.Value, count)
-	for i := range values {
-		v := e.Output
-		if i < len(e.Inputs) {
-			v = e.Inputs[i]
-		}
+	for i, v := range symbols {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -59,6 +57,6 @@ func candidate(ctx context.Context, p Pair, e *formula.Encoder, model map[string
 			return nil, fmt.Errorf("proof: invalid model value for %s", v.Name)
 		}
 	}
-	last := len(values) - 1
-	return &witness.Candidate{Goal: p.Goal, Path: p.Path, Inputs: values[:last], Result: values[last]}, nil
+	n := len(e.Inputs)
+	return &witness.Candidate{Goal: p.Goal, Path: p.Path, Inputs: values[:n:n], Results: values[n:]}, nil
 }

@@ -8,6 +8,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"math/big"
 	"strconv"
 
@@ -44,11 +45,14 @@ type Branch struct {
 	Taken bool
 }
 
+// Execution records the statements reached by interpreting the AST,
+// independently of the paths enumerated for symbolic execution.
 type Execution struct {
+	Steps    []ast.Stmt // declarations, assignments and branch tests, before Return
 	Requires []bool
 	Path     []Branch
 	Return   *ast.ReturnStmt
-	Result   Value
+	Results  []Value // scalar leaves in targets.Function.Outputs order
 	Ensures  []bool
 }
 
@@ -96,6 +100,12 @@ func evaluate(ctx context.Context, f targets.Function, inputs []Value, bits int)
 		return Execution{}, err
 	}
 	body := e
+	// Operands are immutable. Replacing a leaf must not change the
+	// parameter values seen by the postconditions.
+	body.vars = maps.Clone(e.vars)
+	for v := range f.Signature.Results().Variables() {
+		body.store(subset.Place{Root: v}, v.Type(), zero(v.Type()))
+	}
 	body.bits = bits
 	body.info = f.Package.TypesInfo
 	body.uses = body.info.Uses
@@ -105,22 +115,33 @@ func evaluate(ctx context.Context, f targets.Function, inputs []Value, bits int)
 	if out.Return == nil {
 		return Execution{}, fmt.Errorf("no return reached")
 	}
-	result, err := body.expr(out.Return.Results[0])
-	if err != nil {
-		return Execution{}, err
+	if len(out.Return.Results) > 0 {
+		values, err := body.list(out.Return.Results)
+		if err != nil {
+			return Execution{}, err
+		}
+		if len(values) != f.Signature.Results().Len() {
+			return Execution{}, fmt.Errorf("wrong return arity")
+		}
+		for i, v := range values {
+			r := f.Signature.Results().At(i)
+			body.store(subset.Place{Root: r}, r.Type(), v)
+		}
 	}
-	r := f.Signature.Results().At(0)
-	if result.kind != subset.Kind(r.Type()) {
-		return Execution{}, fmt.Errorf("wrong result kind")
-	}
-	e.vars[subset.Place{Root: r}] = result
-	switch result.kind {
-	case types.Int:
-		out.Result = Integer(result.n.Int64())
-	case types.Bool:
-		out.Result = Boolean(result.b)
-	case types.String:
-		out.Result = String(result.s)
+	for _, leaf := range f.Outputs {
+		v := body.vars[leaf.Place]
+		if v.kind != leaf.Kind {
+			return Execution{}, fmt.Errorf("wrong result kind")
+		}
+		e.vars[leaf.Place] = v
+		switch v.kind {
+		case types.Int:
+			out.Results = append(out.Results, Integer(v.n.Int64()))
+		case types.Bool:
+			out.Results = append(out.Results, Boolean(v.b))
+		case types.String:
+			out.Results = append(out.Results, String(v.s))
+		}
 	}
 	out.Ensures, err = e.conditions(f.Goals)
 	if err != nil {
@@ -167,7 +188,25 @@ func (e evaluator) exec(stmt ast.Stmt, out *Execution) error {
 				break
 			}
 		}
+	case *ast.EmptyStmt:
+	case *ast.DeclStmt:
+		out.Steps = append(out.Steps, s)
+		for _, spec := range s.Decl.(*ast.GenDecl).Specs {
+			vs := spec.(*ast.ValueSpec)
+			if err := e.assign(subset.Names(vs), vs.Values); err != nil {
+				return err
+			}
+		}
+	case *ast.AssignStmt:
+		out.Steps = append(out.Steps, s)
+		return e.assign(s.Lhs, s.Rhs)
 	case *ast.IfStmt:
+		if s.Init != nil {
+			if err := e.exec(s.Init, out); err != nil {
+				return err
+			}
+		}
+		out.Steps = append(out.Steps, s)
 		cond, err := e.expr(s.Cond)
 		if err != nil {
 			return err
@@ -189,10 +228,11 @@ func (e evaluator) exec(stmt ast.Stmt, out *Execution) error {
 
 // An operand is immutable. Contract integers need not fit a machine word.
 type operand struct {
-	kind types.BasicKind
-	n    *big.Int
-	b    bool
-	s    string
+	kind   types.BasicKind
+	n      *big.Int
+	b      bool
+	s      string
+	fields []operand // only composite temporaries, in declaration order
 }
 
 func boolean(b bool) operand { return operand{kind: types.Bool, b: b} }
@@ -243,10 +283,25 @@ func (e evaluator) expr(expr ast.Expr) (operand, error) {
 		if v, ok := e.vars[place]; ok {
 			return v, nil
 		}
+		if e.info != nil {
+			if place.Root != nil {
+				return e.read(place, e.info.TypeOf(x))
+			}
+			if sel, ok := x.(*ast.SelectorExpr); ok {
+				base, err := e.expr(sel.X)
+				if err != nil {
+					return operand{}, err
+				}
+				i := e.info.Selections[sel].Index()[0]
+				return base.fields[i], nil
+			}
+		}
 		if obj != nil && e.info == nil {
 			return e.constant(obj.Val())
 		}
 		return operand{}, fmt.Errorf("unbound expression %s", types.ExprString(x))
+	case *ast.CompositeLit:
+		return e.literal(x)
 	case *ast.BasicLit:
 		if e.info == nil {
 			if x.Kind == token.STRING {

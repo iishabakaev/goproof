@@ -37,6 +37,15 @@ func TestSupported(t *testing.T) {
 	}
 	for _, src := range []string{
 		"func F()(r bool){return true || false}",
+		"func F()(r,s int){return 0,1}",
+		"func F(x int)(r int){var y int; return y}",
+		"func F(x int)(r int){{x := 0; return x}}",
+		"func F(x int)(r int){return r}",
+		"func F(x int)(r int){x = 0; return x}",
+		"func F(x int)(r int){return}",
+		"func F(x int)(r int){if y:=x; y>0{return y}; return x}",
+		"type S struct{}; func F(p S)(r S){return p}",
+		"type S struct { X int }; func F()(r int){return S{1}.X}",
 		"type int bool; func F(x int)(r int){return !x}",
 		"const true = false; func F()(r bool){return true}",
 		"type A string; const x A = \"abc\"; func F(a A)(r bool){return a != x}",
@@ -67,23 +76,23 @@ func TestUnknown(t *testing.T) {
 		"blank input":      "func F(x,@_ int)(r int){return x}",
 		"blank result":     "func F()(@_ int){return 0}",
 		"no result":        "func @F(){}",
-		"results":          "func @F()(r,s int){return 0,1}",
+		"results":          "func F()(r int,s @uint){return 0,1}",
 		"uint":             "func F(x @uint)(r int){return 0}",
 		"uint result":      "func F()(r @uint){return 0}",
 		"shadow int":       "type int uint; func F(x @int)(r bool){return false}",
 		"shadow bool":      "type bool = int; func F()(r @bool){return 0}",
 		"alias":            "type I = int; func F()(r @I){return 0}",
 		"pointer":          "func F(x @*int)(r int){return 0}",
-		"declaration":      fn + "@var y int; return y}",
-		"shadow":           fn + "{x @:= 0; return x}}",
-		"read result":      fn + "return @r}",
-		"write":            fn + "x @= 0; return x}",
+		"declaration":      fn + "@type T int; return x}",
+		"shadow":           fn + "{x := @int(0); return x}}",
+		"read result":      fn + "return r @* 1}",
+		"write":            fn + "x @+= 0; return x}",
 		"increment":        fn + "@x++; return x}",
 		"global":           "var y int; " + fn + "return @y}",
 		"shadow true":      "var true = false; func F()(r bool){return @true}",
 		"shadow false":     "var false bool; func F()(r bool){return @false}",
-		"bare":             fn + "@return}",
-		"init":             fn + "if @y:=x; y>0{return y}; return x}",
+		"bare":             fn + "if false {_ = @F(x)}; return}",
+		"init":             fn + "if y:=@F(x); y>0{return y}; return x}",
 		"division":         fn + "return x@/2}",
 		"constant product": fn + "return 1@*2}",
 		"unary":            fn + "return @+x}",
@@ -105,7 +114,7 @@ func TestUnknown(t *testing.T) {
 		"generic field":         "type S[T any] struct{ V T }; type P struct { X S[int] }; func F(p @P)(r int){return p.X.V}",
 		"generic scalar":        "type S[T any] int; func F(p @S[int])(r int){return 1}",
 		"embedding":             "type X struct { V bool }; type S struct { X }; func F(p @S)(r bool){return p.V}",
-		"struct result":         "type S struct{}; func F(p S)(r @S){return p}",
+		"struct result":         "type S struct{ X *int }; func F()(r @S){return}",
 		"struct equality":       "type S struct { X int }; func F(x,y S)(r bool){return x @== y}",
 		"pointer field":         "type S struct { V *int }; func F(x @S)(r int){return 1}",
 		"slice field":           "type S struct { V []int }; func F(x @S)(r int){return 1}",
@@ -116,8 +125,16 @@ func TestUnknown(t *testing.T) {
 		"folded concat":         "func F()(r bool){return \"ab\" == \"a\" @+ \"b\"}",
 		"folded order":          fn + "if false && (\"a\" @<= \"b\") { return 1 }; return 0}",
 		"string index":          "func F(s string)(r bool){return @s[0] == 0}",
-		"composite literal":     "type S struct { X int }; func F()(r int){return @S{1}.X}",
+		"composite literal":     "type S struct { X,Y int }; func F()(r int){return S{1,2@*3}.X}",
 		"mutable external":      "type S struct { X int }; var v S; func F()(r int){return @v.X}",
+		"global write":          "var v int; " + fn + "@v = x;return}",
+		"global field write":    "type S struct{X int};var v S; " + fn + "@v.X=x;return}",
+		"dead blank":            "var v int; " + fn + "if false{_,_=x,@v};return}",
+		"blank var":             fn + "var _ = x@*x;return}",
+		"discarded call":        fn + "_,x=@F(x),1;return x}",
+		"local const":           fn + "@const v=1;return v}",
+		"unpacked call":         "func pair()(int,int){return 1,2}; " + fn + "a,b:=@pair();return a+b}",
+		"dead literal":          "type S struct{X int}; " + fn + "if false{_ = S{X:x@/2}};return}",
 		"unsupported constant":  "const x uint=3; func F()(r bool){return @x==x}",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -164,6 +181,25 @@ func TestLayoutPathBudget(t *testing.T) {
 		u := checkSource(t, src)
 		if (u == nil) != (size == 32) || u != nil && !strings.Contains(u.Reason, "лимит") {
 			t.Fatal(size, u)
+		}
+	}
+}
+
+func TestResultAndBodyLimits(t *testing.T) {
+	for _, body := range []string{
+		"func F()(r T%d){return}",
+		"func F()(r bool){var x T%d;_ = x;return}",
+		"func F()(r bool){if false{_ = T%d{}};return}",
+	} {
+		for _, depth := range []int{8, 16} {
+			src := "package p\ntype T0 struct{}\n"
+			for i := 1; i <= depth; i++ {
+				src += fmt.Sprintf("type T%d struct{A,B T%d}\n", i, i-1)
+			}
+			u := checkSource(t, src+fmt.Sprintf(body, depth))
+			if (u == nil) != (depth == 8) || u != nil && (!strings.Contains(u.Reason, "лимит") || u.Position.Line != depth+3) {
+				t.Errorf("%s depth %d: %+v", body, depth, u)
+			}
 		}
 	}
 }

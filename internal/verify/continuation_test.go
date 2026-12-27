@@ -162,8 +162,8 @@ func checkRuns(t *testing.T, f targets.Function, names string, run func([]bool) 
 		if err != nil || matches != 1 {
 			t.Fatalf("%v: %d matching paths for %s, error %v", in, matches, trace, err)
 		}
-		if trace != ref.trace || pos.Line != ref.line || pos.Column != ref.col || got.Result != concrete.Boolean(ref.result) || !slices.Equal(got.Ensures, ref.goals) {
-			t.Fatalf("%v: got %s%v result %v goals %v, want %+v", in, trace, pos, got.Result, got.Ensures, ref)
+		if trace != ref.trace || pos.Line != ref.line || pos.Column != ref.col || got.Results[0] != concrete.Boolean(ref.result) || !slices.Equal(got.Ensures, ref.goals) {
+			t.Fatalf("%v: got %s%v result %v goals %v, want %+v", in, trace, pos, got.Results[0], got.Ensures, ref)
 		}
 		for j, ok := range ref.goals {
 			if !ok {
@@ -221,7 +221,7 @@ func checkBoolWitness(t *testing.T, f targets.Function, names string, run func([
 	ref := run(in)
 	file := f.Package.Files[0].Name
 	if ref.goals[j] || !missing[ref.trace] || branchTrace(f, w.Path.Branches) != ref.trace ||
-		w.Result != concrete.Boolean(ref.result) || w.ReturnPos.Filename != file || w.ReturnPos.Line != ref.line || w.ReturnPos.Column != ref.col ||
+		w.Results[0].Value != concrete.Boolean(ref.result) || w.ReturnPos.Filename != file || w.ReturnPos.Line != ref.line || w.ReturnPos.Column != ref.col ||
 		w.ConditionPos.Filename != file || w.ConditionPos.Line != 2+j || w.ConditionPos.Column != 1 {
 		t.Fatalf("goal %d input %v: got %+v, want %+v", j, in, w, ref)
 	}

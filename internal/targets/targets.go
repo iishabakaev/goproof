@@ -40,11 +40,14 @@ type Diagnostic struct {
 	Message  string
 }
 
+// Function retains the typed source, checked contracts and leaf order
+// shared by path encoding, model decoding and replay.
 type Function struct {
 	Package     *loader.Package
 	Decl        *ast.FuncDecl
 	Signature   *types.Signature
 	Inputs      []subset.Leaf // scalar leaves of the complete supported input domain
+	Outputs     []subset.Leaf // corresponding result leaves, including those absent from goals
 	IntBits     int
 	Status      Status
 	Diagnostics []Diagnostic
@@ -191,8 +194,10 @@ func Collect(input loader.Result) Report {
 func (f *Function) collect(ds []directive.Directive, scope *types.Scope) {
 	p := f.Package
 	// Check only the signature first. A body issue must not mask a bad contract.
-	inputs, issue := subset.Signature(f.Decl, p.TypesInfo, p.FileSet)
-	f.Inputs = inputs
+	layout, issue := subset.Signature(f.Decl, p.TypesInfo, p.FileSet)
+	if layout != nil {
+		f.Inputs, f.Outputs = layout.Inputs, layout.Outputs
+	}
 	for _, d := range ds {
 		pos := p.FileSet.PositionFor(d.Pos, false)
 		c := Condition{Key: Key{p.Path, f.Decl.Name.Name, pos.Filename, pos.Offset}, Directive: d, Position: pos}
@@ -221,7 +226,7 @@ func (f *Function) collect(ds []directive.Directive, scope *types.Scope) {
 	}
 	var call *ast.Ident
 	if issue == nil {
-		issue = subset.Body(f.Decl, p.TypesInfo, p.FileSet)
+		issue = layout.Body(f.Decl, p.TypesInfo, p.FileSet)
 	} else {
 		call = subset.FirstSelectorCall(f.Decl.Body, p.TypesInfo)
 	}

@@ -97,10 +97,13 @@ type Function struct {
 	ExternalConstants bool `json:"externalConstants,omitempty"`
 }
 
-// Signature describes the inputs and single named result of a function.
+// Signature describes the inputs and named results of a function.
+// Exactly one form is present. Result holds a single result, while Results
+// lists two or more results in declaration order.
 type Signature struct {
-	Inputs []Parameter `json:"inputs"`
-	Result Parameter   `json:"result"`
+	Inputs  []Parameter `json:"inputs"`
+	Result  Parameter   `json:"result,omitzero"`
+	Results []Parameter `json:"results,omitempty"`
 }
 
 // Parameter is a named input or result.
@@ -142,7 +145,9 @@ type Goal struct {
 }
 
 // Witness describes a confirmed counterexample, including the branch decisions
-// in execution order. Result uses the scalar representation of [Input].
+// in execution order. A single Result uses the representation of [Input.Value].
+// For two or more results it is a []any in [Signature.Results] order,
+// with each element represented like [Input.Value].
 type Witness struct {
 	Inputs    []Input  `json:"inputs"`
 	Branches  []Branch `json:"branches"`

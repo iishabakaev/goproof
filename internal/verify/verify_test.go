@@ -217,7 +217,7 @@ func TestMixedPaths(t *testing.T) {
 		t.Fatal(r.Goals[4])
 	}
 	for i, w := range r.Goals[4].Witnesses {
-		if w.ReturnPos.Line != 9+i || w.Inputs[0].Value != concrete.Boolean(i == 0) || w.Result != w.Inputs[0].Value {
+		if w.ReturnPos.Line != 9+i || w.Inputs[0].Value != concrete.Boolean(i == 0) || w.Results[0].Value != w.Inputs[0].Value {
 			t.Fatal(w)
 		}
 	}
@@ -302,7 +302,7 @@ func F(x bool) (r bool) { return x }`)
 	})
 	outcomes(t, r, Violated, Error, Error)
 	if calls != 4 || len(r.Errors) != 1 || !slices.Equal(r.Parameters, []string{"-in", "-smt2"}) ||
-		len(r.Goals[0].Witnesses) != 1 || r.Goals[0].Witnesses[0].Result != concrete.Boolean(true) {
+		len(r.Goals[0].Witnesses) != 1 || r.Goals[0].Witnesses[0].Results[0].Value != concrete.Boolean(true) {
 		t.Fatal(calls, r)
 	}
 	for _, part := range []string{"violation", "-smt2", "-changed"} {

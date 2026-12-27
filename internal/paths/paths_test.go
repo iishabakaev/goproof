@@ -123,11 +123,11 @@ func body(stmts ...ast.Stmt) targets.Function {
 
 func TestInvalidTree(t *testing.T) {
 	for name, f := range map[string]targets.Function{
-		"not ready":     {Status: targets.Unknown, Decl: body(&ast.ReturnStmt{Results: []ast.Expr{ast.NewIdent("x")}}).Decl},
-		"no exits":      body(),
-		"bare return":   body(&ast.ReturnStmt{}),
-		"unexpected":    body(&ast.ForStmt{}),
-		"incomplete if": body(&ast.IfStmt{}),
+		"not ready":                 {Status: targets.Unknown, Decl: body(&ast.ReturnStmt{Results: []ast.Expr{ast.NewIdent("x")}}).Decl},
+		"no exits":                  body(),
+		"unsupported before return": body(&ast.IncDecStmt{}, &ast.ReturnStmt{}),
+		"unexpected":                body(&ast.ForStmt{}),
+		"incomplete if":             body(&ast.IfStmt{}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := Walk(t.Context(), f, func(Path) error { t.Fatal("unexpected path"); return nil })
@@ -161,5 +161,21 @@ func TestStop(t *testing.T) {
 		return sentinel
 	}); err != sentinel {
 		t.Fatal(err)
+	}
+}
+
+func TestOrderedSteps(t *testing.T) {
+	init, write := &ast.AssignStmt{}, &ast.AssignStmt{}
+	branch := &ast.IfStmt{Init: init, Cond: ast.NewIdent("ok"), Body: &ast.BlockStmt{List: []ast.Stmt{write}}}
+	decl, ret := &ast.DeclStmt{}, &ast.ReturnStmt{}
+	got := collect(t, body(decl, branch, ret), 2)
+	for i, steps := range [][]ast.Stmt{{decl, init, branch, write}, {decl, init, branch}} {
+		if got[i].Return != ret || !slices.Equal(got[i].Steps, steps) || !slices.Equal(got[i].Branches, []Branch{{branch.Cond, i == 0}}) {
+			t.Fatalf("path %d: %+v", i, got[i])
+		}
+	}
+	got[1].Steps[0] = ret
+	if got[0].Steps[0] != decl {
+		t.Fatal("shared steps")
 	}
 }

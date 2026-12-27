@@ -62,7 +62,7 @@ func TestAllocate(t *testing.T) {
 			if tc.reject {
 				ret = branch.Body.List[0]
 			}
-			if got.Return != ret || got.Result != Integer(tc.want) || !slices.Equal(got.Path, []Branch{{branch, tc.reject}}) || !slices.Equal(got.Requires, []bool{true, true, true}) || !slices.Equal(got.Ensures, []bool{true, true, true, true}) {
+			if got.Return != ret || got.Results[0] != Integer(tc.want) || !slices.Equal(got.Path, []Branch{{branch, tc.reject}}) || !slices.Equal(got.Requires, []bool{true, true, true}) || !slices.Equal(got.Ensures, []bool{true, true, true, true}) {
 				t.Errorf("%s %+v: %+v", arch, tc, got)
 			}
 		}
@@ -97,7 +97,7 @@ func F(x, op int)(r int){
 			{0, 3, 1, []bool{true, false, false}}, {0, 1, -1, []bool{false, true, false}}, {1, 2, -1, []bool{false, false, true}},
 		} {
 			got := run(t, f, Integer(tc.x), Integer(tc.op))
-			if got.Result != Integer(tc.want) || !slices.Equal(got.Requires, []bool{tc.x >= 0, tc.x < 0}) || !slices.Equal(got.Ensures, append(tc.eq, true, true)) {
+			if got.Results[0] != Integer(tc.want) || !slices.Equal(got.Requires, []bool{tc.x >= 0, tc.x < 0}) || !slices.Equal(got.Ensures, append(tc.eq, true, true)) {
 				t.Errorf("%s %+v: %+v", arch, tc, got)
 			}
 		}
@@ -127,7 +127,7 @@ func F(true, b bool)(r bool){
 		{false, false, false, []Branch{{outer, false}, {other, false}}, other.Else.(*ast.BlockStmt).List[0]},
 	} {
 		got := run(t, f, Boolean(tc.a), Boolean(tc.b))
-		if got.Return != tc.ret || !slices.Equal(got.Path, tc.path) || got.Result != Boolean(tc.want) || !slices.Equal(got.Ensures, []bool{tc.want != tc.a, tc.want == (tc.a || tc.b)}) {
+		if got.Return != tc.ret || !slices.Equal(got.Path, tc.path) || got.Results[0] != Boolean(tc.want) || !slices.Equal(got.Ensures, []bool{tc.want != tc.a, tc.want == (tc.a || tc.b)}) {
 			t.Errorf("%+v: %+v", tc, got)
 		}
 	}
@@ -153,7 +153,7 @@ func F(x int)(r int){return x+1}`)
 		t.Fatal(err)
 	}
 	got, err := evaluate(t.Context(), f, in, 4)
-	if err != nil || got.Result != Integer(-8) || !slices.Equal(got.Ensures, []bool{false}) {
+	if err != nil || got.Results[0] != Integer(-8) || !slices.Equal(got.Ensures, []bool{false}) {
 		t.Fatal(got, err)
 	}
 	f.IntBits = 4
@@ -187,7 +187,7 @@ func TestAllocateDefects(t *testing.T) {
 		} {
 			f := load(t, arch, strings.Replace(src, tc.old, tc.new, 1))
 			got := run(t, f, Integer(tc.used), Integer(tc.limit), Integer(tc.amount))
-			if len(got.Path) != 1 || got.Path[0].Taken != tc.taken || got.Result != Integer(tc.want) || !slices.Equal(got.Ensures, tc.ensures) {
+			if len(got.Path) != 1 || got.Path[0].Taken != tc.taken || got.Results[0] != Integer(tc.want) || !slices.Equal(got.Ensures, tc.ensures) {
 				t.Errorf("%s %s %v: %+v", arch, tc.new, tc, got)
 			}
 		}
@@ -212,7 +212,7 @@ func Pick(x Request, y Entry)(r Label) {
 			e := run(t, f, in...)
 			taken := active && "\xff" != other
 			if !slices.Equal(e.Requires, []bool{active}) || !slices.Equal(e.Ensures, []bool{taken, !taken}) ||
-				len(e.Path) != 1 || e.Path[0].Taken != taken || e.Result != map[bool]Value{true: in[0], false: in[2]}[taken] {
+				len(e.Path) != 1 || e.Path[0].Taken != taken || e.Results[0] != map[bool]Value{true: in[0], false: in[2]}[taken] {
 				t.Fatal(in, e)
 			}
 		}

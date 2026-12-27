@@ -175,10 +175,20 @@ func (p packageScope) add(fn JSONFunction, methods map[[2]string]bool, previous 
 	return nil
 }
 
+func resultParameters(s *JSONSignature) []JSONParameter {
+	if s.Results != nil {
+		return s.Results
+	}
+	return []JSONParameter{s.Result}
+}
+
 func signature(s *JSONSignature) (*types.Signature, error) {
 	seen := map[string]bool{}
 	var vars []*types.Var
-	for _, p := range append(slices.Clip(s.Inputs), s.Result) {
+	if s.Results != nil && len(s.Results) < 2 {
+		return nil, fmt.Errorf("expected at least two results")
+	}
+	for _, p := range slices.Concat(s.Inputs, resultParameters(s)) {
 		if !token.IsIdentifier(p.Name) || p.Name == "_" || seen[p.Name] {
 			return nil, fmt.Errorf("invalid signature parameter %+v", p)
 		}
@@ -189,7 +199,7 @@ func signature(s *JSONSignature) (*types.Signature, error) {
 		vars = append(vars, types.NewParam(token.NoPos, nil, p.Name, types.Universe.Lookup(p.Type).Type()))
 	}
 	n := len(s.Inputs)
-	return types.NewSignatureType(nil, nil, nil, types.NewTuple(vars[:n]...), types.NewTuple(vars[n]), false), nil
+	return types.NewSignatureType(nil, nil, nil, types.NewTuple(vars[:n]...), types.NewTuple(vars[n:]...), false), nil
 }
 
 func tokens(text string, kind contract.Directive, sig *types.Signature) (string, error) {

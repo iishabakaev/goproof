@@ -2,6 +2,7 @@ package formula
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iishabakaev/goproof/internal/loader"
+	"github.com/iishabakaev/goproof/internal/paths"
 	"github.com/iishabakaev/goproof/internal/targets"
 )
 
@@ -29,7 +31,7 @@ func target(t *testing.T, bits int, src string) targets.Function {
 		arch = "386"
 	}
 	cfg := types.Config{Sizes: types.SizesFor("gc", arch)}
-	info := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue), Uses: make(map[*ast.Ident]types.Object), Defs: make(map[*ast.Ident]types.Object)}
+	info := &types.Info{Selections: make(map[*ast.SelectorExpr]*types.Selection), Types: make(map[ast.Expr]types.TypeAndValue), Uses: make(map[*ast.Ident]types.Object), Defs: make(map[*ast.Ident]types.Object)}
 	if _, err := cfg.Check("p", fset, []*ast.File{file}, info); err != nil {
 		t.Fatal(err)
 	}
@@ -54,8 +56,10 @@ func encode(t *testing.T, f targets.Function) *Encoder {
 func solve(t *testing.T, script, want string) {
 	t.Helper()
 	path, err := exec.LookPath("z3")
-	if err != nil {
+	if errors.Is(err, exec.ErrNotFound) {
 		t.Skip("real Z3 unavailable: ", err)
+	} else if err != nil {
+		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -77,7 +81,7 @@ func check(t *testing.T, e *Encoder, input string, want ...bool) {
 	if branch, ok := stmts[0].(*ast.IfStmt); ok {
 		ret = branch.Body.List[0].(*ast.ReturnStmt)
 	}
-	bind, err := e.Return(t.Context(), ret.Results[0])
+	bind, err := e.bindReturn(t.Context(), &bindings{}, ret.Results)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,8 +128,8 @@ func TestOverflow(t *testing.T) {
 //proof:ensures r == -%d
 func F(x int)(r int){if x+1 < x {return x+1};return x}`, max, max+1)
 			e := encode(t, target(t, bits, src))
-			if e.Inputs[0].Bits != bits || e.Output.Bits != bits {
-				t.Fatal(e.Inputs, e.Output)
+			if e.Inputs[0].Bits != bits || e.Outputs[0].Bits != bits {
+				t.Fatal(e.Inputs, e.Outputs[0])
 			}
 			check(t, e, "true", false, true, false, true)
 			solve(t, e.Header+"(assert "+e.P+")(assert (distinct arg0 (_ bv"+fmt.Sprint(max)+" "+fmt.Sprint(bits)+")))(check-sat)", "unsat")
@@ -181,7 +185,7 @@ func F(true bool, λ int)(out bool){
  return true
 }`)
 	e := encode(t, f)
-	if strings.Contains(e.Header, "λ") || e.Inputs[0] != (Symbol{"arg0", 0, types.Bool}) || e.Output != (Symbol{"out", 0, types.Bool}) {
+	if strings.Contains(e.Header, "λ") || e.Inputs[0] != (Symbol{"arg0", 0, types.Bool}) || e.Outputs[0] != (Symbol{"out", 0, types.Bool}) {
 		t.Fatal(e.Header)
 	}
 	check(t, e, "(= arg1 (_ bv0 64))", true, true, false)
@@ -218,7 +222,7 @@ func F(x int)(r int){return x+1}`)
 	if s, err := e.Goal(ctx, 0); s != "" || err != context.Canceled {
 		t.Fatal(s, err)
 	}
-	if s, err := e.Return(ctx, x); s != "" || err != context.Canceled {
+	if s, err := e.bindReturn(ctx, &bindings{}, []ast.Expr{x}); s != "" || err != context.Canceled {
 		t.Fatal(s, err)
 	}
 	if s, err := e.Branch(ctx, x, true); s != "" || err != context.Canceled {
@@ -227,7 +231,7 @@ func F(x int)(r int){return x+1}`)
 	if _, err := e.Branch(t.Context(), x, true); err == nil {
 		t.Fatal("integer branch")
 	}
-	if _, err := e.Return(t.Context(), f.Goals[0].Checked.Expr); err == nil {
+	if _, err := e.bindReturn(t.Context(), &bindings{}, []ast.Expr{f.Goals[0].Checked.Expr}); err == nil {
 		t.Fatal("foreign AST")
 	}
 	if _, err := e.Goal(t.Context(), 1); err == nil {
@@ -263,5 +267,34 @@ func F(x int, b bool) (r int) { return x }`))
 	const want = "(declare-const arg0 (_ BitVec 32))\n(declare-const arg1 Bool)\n"
 	if e.Header != want {
 		t.Fatalf("solver query header = %q, want %q", e.Header, want)
+	}
+}
+
+func TestPathSize(t *testing.T) {
+	const n = 256
+	f := target(t, 64, "//proof:ensures r == 0\nfunc Double(x int)(r int){"+strings.Repeat("x=x+x;", n)+"if x<0 {return x};return}")
+	for _, newEncoder := range []func(context.Context, targets.Function) (*Encoder, error){New, NewLinear} {
+		e, err := newEncoder(t.Context(), f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = paths.Walk(t.Context(), f, func(p paths.Path) error {
+			canceled, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, _, err := e.Path(canceled, p); err != context.Canceled {
+				t.Fatal(err)
+			}
+			g, b, err := e.Path(t.Context(), p)
+			if err != nil {
+				return err
+			}
+			if len(g)+len(b) > n*400 || strings.Count(g, "(let ") != n || strings.Count(b, "(let ") != n {
+				t.Fatalf("guard %d bind %d", len(g), len(b))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }

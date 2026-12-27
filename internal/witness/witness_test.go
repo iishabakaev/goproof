@@ -55,8 +55,8 @@ func TestAllocate(t *testing.T) {
 	stmt := list[0].(*ast.IfStmt)
 	branch := paths.Branch{Cond: stmt.Cond, Taken: true}
 	n := concrete.Integer
-	c := Candidate{Goal: f.Goals[0].Key, Inputs: []concrete.Value{n(8), n(10), n(5)}, Result: n(13),
-		Path: paths.Path{Branches: []paths.Branch{branch}, Return: stmt.Body.List[0].(*ast.ReturnStmt)}}
+	c := Candidate{Goal: f.Goals[0].Key, Inputs: []concrete.Value{n(8), n(10), n(5)}, Results: []concrete.Value{n(13)},
+		Path: paths.Path{Steps: []ast.Stmt{stmt}, Branches: []paths.Branch{branch}, Return: stmt.Body.List[0].(*ast.ReturnStmt)}}
 	for _, model := range []Model{Exact, Approximate} {
 		got := Check(t.Context(), f, c, model)
 		w := got.Witness
@@ -66,7 +66,7 @@ func TestAllocate(t *testing.T) {
 		if w.Goal != c.Goal || w.Goal.Function != "Allocate" || w.Condition != "result <= limit" ||
 			w.ConditionPos.Filename != f.Package.Files[0].Name || w.ReturnPos.Filename != w.ConditionPos.Filename ||
 			w.ConditionPos.Line != 8 || w.ConditionPos.Column != 1 || w.ReturnPos.Line != 14 || w.ReturnPos.Column != 3 ||
-			w.Path.Return != c.Path.Return || !slices.Equal(w.Path.Branches, c.Path.Branches) || w.Result != n(13) ||
+			w.Path.Return != c.Path.Return || !slices.Equal(w.Path.Branches, c.Path.Branches) || w.Results[0].Value != n(13) ||
 			!reflect.DeepEqual(w.Inputs, []Input{{Name: "used", Value: n(8)}, {Name: "limit", Value: n(10)}, {Name: "amount", Value: n(5)}}) {
 			t.Fatalf("%+v", w)
 		}
@@ -83,13 +83,14 @@ func TestAllocate(t *testing.T) {
 		"short":         func(x *Candidate) { x.Path.Branches = nil },
 		"long":          func(x *Candidate) { x.Path.Branches = append(x.Path.Branches, branch) },
 		"return":        func(x *Candidate) { x.Path.Return = list[1].(*ast.ReturnStmt) },
-		"result":        func(x *Candidate) { x.Result = n(8) },
+		"result":        func(x *Candidate) { x.Results[0] = n(8) },
 		"true goal":     func(x *Candidate) { x.Goal = f.Goals[1].Key },
 		"foreign":       func(x *Candidate) { x.Goal.Package += "other" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := c
 			x.Inputs = slices.Clone(c.Inputs)
+			x.Results = slices.Clone(c.Results)
 			x.Path.Branches = slices.Clone(c.Path.Branches)
 			change(&x)
 			reject(t, f, x)
@@ -123,8 +124,8 @@ func F(a,b,c,d bool)(r bool){
 	list := f.Decl.Body.List
 	first, second := list[0].(*ast.IfStmt), list[1].(*ast.IfStmt)
 	b := concrete.Boolean
-	c := Candidate{Goal: f.Goals[0].Key, Inputs: []concrete.Value{b(true), b(true), b(true), b(false)}, Result: b(true),
-		Path: paths.Path{Branches: []paths.Branch{{Cond: first.Cond}, {Cond: second.Cond, Taken: true}}, Return: second.Body.List[0].(*ast.ReturnStmt)}}
+	c := Candidate{Goal: f.Goals[0].Key, Inputs: []concrete.Value{b(true), b(true), b(true), b(false)}, Results: []concrete.Value{b(true)},
+		Path: paths.Path{Steps: []ast.Stmt{first, second}, Branches: []paths.Branch{{Cond: first.Cond}, {Cond: second.Cond, Taken: true}}, Return: second.Body.List[0].(*ast.ReturnStmt)}}
 	got := Check(t.Context(), f, c, Exact)
 	if got.Status != Violated || got.Witness.ConditionPos.Line != 6 || got.Witness.ReturnPos.Line != 9 {
 		t.Fatal(got)
@@ -147,12 +148,62 @@ func TestSignedOverflow(t *testing.T) {
 //proof:ensures r == x + 1
 func F(x int)(r int){return x+1}
 `)
-		c := Candidate{Goal: f.Goals[0].Key, Inputs: []concrete.Value{concrete.Integer(max)}, Result: concrete.Integer(-max - 1),
+		c := Candidate{Goal: f.Goals[0].Key, Inputs: []concrete.Value{concrete.Integer(max)}, Results: []concrete.Value{concrete.Integer(-max - 1)},
 			Path: paths.Path{Return: f.Decl.Body.List[0].(*ast.ReturnStmt)}}
 		if got := Check(t.Context(), f, c, Exact); got.Status != Violated {
 			t.Fatal(arch, got)
 		}
-		c.Result = concrete.Integer(max)
+		c.Results[0] = concrete.Integer(max)
 		reject(t, f, c)
+	}
+}
+
+func TestTupleReplay(t *testing.T) {
+	f := load(t, "386", `package p
+type V struct{X int; Extra string}
+//line fake.go:400
+//proof:requires x==2
+//proof:ensures !ok
+func F(x int)(r V, ok bool){
+ if z:=x; z>0 {
+  r=V{X:z}; x=0
+  return r,true
+ }
+ return
+}`)
+	list := f.Decl.Body.List
+	stmt := list[0].(*ast.IfStmt)
+	c := Candidate{Goal: f.Goals[0].Key, Inputs: []concrete.Value{concrete.Integer(2)},
+		Results: []concrete.Value{concrete.Integer(2), concrete.String(""), concrete.Boolean(true)},
+		Path:    paths.Path{Steps: []ast.Stmt{stmt.Init, stmt, stmt.Body.List[0], stmt.Body.List[1]}, Branches: []paths.Branch{{Cond: stmt.Cond, Taken: true}}, Return: stmt.Body.List[2].(*ast.ReturnStmt)}}
+	got := Check(t.Context(), f, c, Exact)
+	if got.Status != Violated {
+		t.Fatal(got)
+	}
+	w := got.Witness
+	if w.ConditionPos.Line != 5 || w.ConditionPos.Column != 1 || w.ReturnPos.Line != 9 || w.ReturnPos.Column != 3 || w.Results[0].Name != "r" || w.Results[1].Name != "ok" {
+		t.Fatal(w)
+	}
+	for _, change := range []func(*Candidate){
+		func(x *Candidate) { x.Path.Steps = x.Path.Steps[:2] },
+		func(x *Candidate) { x.Results = x.Results[:2] },
+		func(x *Candidate) { x.Results = append(x.Results, concrete.Boolean(false)) },
+		func(x *Candidate) { x.Results[1] = concrete.String("wrong") },
+		func(x *Candidate) { x.Results[2] = concrete.Integer(1) },
+		func(x *Candidate) { x.Results[2] = concrete.Boolean(false) },
+		func(x *Candidate) { x.Path.Return = list[1].(*ast.ReturnStmt) },
+		func(x *Candidate) { x.Path.Branches[0].Taken = false },
+		func(x *Candidate) { x.Goal.Offset++ },
+	} {
+		x := c
+		x.Results = slices.Clone(c.Results)
+		x.Path.Branches = slices.Clone(c.Path.Branches)
+		change(&x)
+		reject(t, f, x)
+	}
+	c.Inputs[0] = concrete.Integer(0)
+	c.Results[2] = concrete.Boolean(false)
+	if w.Inputs[0].Value != concrete.Integer(2) || w.Results[1].Value != concrete.Boolean(true) {
+		t.Fatal(w)
 	}
 }

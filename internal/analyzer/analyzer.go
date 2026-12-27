@@ -111,7 +111,7 @@ func diagnose(pass *analysis.Pass, summary report.Summary) {
 				file := files[w.ConditionPos.Filename]
 				pass.Report(analysis.Diagnostic{
 					Pos:     g.Directive.Pos,
-					Message: violation(name, src.Signature.Results().At(0).Name(), file, w),
+					Message: violation(name, file, w),
 				})
 			case verify.Unknown:
 				reportAt(g.Directive.Pos, "%s %s ensures %s: %v", unknown(g.Reason), name, g.Directive.Expr, g.Reason)
@@ -131,7 +131,7 @@ func unknown(reason error) string {
 	return "Unknown"
 }
 
-func violation(name, result string, file loader.File, w *witness.Witness) string {
+func violation(name string, file loader.File, w *witness.Witness) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "Violated %s %s", name, w.Condition)
 	for _, input := range w.Inputs {
@@ -148,6 +148,6 @@ func violation(name, result string, file loader.File, w *witness.Witness) string
 		}
 		fmt.Fprintf(&out, " (%s)=%t", cond, b.Taken)
 	}
-	fmt.Fprintf(&out, " %s=%s ensures %s return %s", result, w.Result.Text(), w.ConditionPos, w.ReturnPos)
+	fmt.Fprintf(&out, " %s ensures %s return %s", w.ResultText(), w.ConditionPos, w.ReturnPos)
 	return out.String()
 }

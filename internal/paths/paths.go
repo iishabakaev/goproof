@@ -16,9 +16,12 @@ type Branch struct {
 	Taken bool // false requires the negation of Cond
 }
 
+// Path keeps the original statements before the return. Each IfStmt marks
+// the next branch test, with its initializer already recorded as a step.
 type Path struct {
-	Branches []Branch        // in execution order
-	Return   *ast.ReturnStmt // Results[0] is the result expression
+	Steps    []ast.Stmt
+	Branches []Branch // in execution order
+	Return   *ast.ReturnStmt
 }
 
 // Walk visits every path of a Ready function, true branch first, without
@@ -29,7 +32,7 @@ func Walk(ctx context.Context, f targets.Function, visit func(Path) error) error
 		return errors.New("paths: expected a checked function body")
 	}
 	w := walker{ctx: ctx, visit: visit}
-	return w.walk(f.Decl.Body.List, nil, nil)
+	return w.walk(f.Decl.Body.List, nil, nil, nil)
 }
 
 type walker struct {
@@ -43,7 +46,7 @@ type continuation struct {
 	next *continuation
 }
 
-func (w walker) walk(list []ast.Stmt, rest *continuation, branches []Branch) error {
+func (w walker) walk(list []ast.Stmt, rest *continuation, steps []ast.Stmt, branches []Branch) error {
 	for {
 		if err := w.ctx.Err(); err != nil {
 			return err
@@ -59,21 +62,27 @@ func (w walker) walk(list []ast.Stmt, rest *continuation, branches []Branch) err
 		list = list[1:]
 		switch s := stmt.(type) {
 		case *ast.ReturnStmt:
-			if len(s.Results) != 1 {
-				return errors.New("paths: expected one return expression")
-			}
-			if err := w.visit(Path{slices.Clone(branches), s}); err != nil {
+			if err := w.visit(Path{Steps: slices.Clone(steps), Branches: slices.Clone(branches), Return: s}); err != nil {
 				return err
 			}
 			return w.ctx.Err()
+		case *ast.AssignStmt, *ast.DeclStmt:
+			steps = append(steps, s)
+		case *ast.EmptyStmt:
 		case *ast.BlockStmt:
 			rest = &continuation{list, rest}
 			list = s.List
 		case *ast.IfStmt:
-			if s.Init != nil || s.Cond == nil || s.Body == nil {
+			if s.Cond == nil || s.Body == nil {
 				return errors.New("paths: invalid checked if")
 			}
-			if err := w.walk(s.Body.List, &continuation{list, rest}, append(branches, Branch{s.Cond, true})); err != nil {
+			if s.Init != nil {
+				if _, empty := s.Init.(*ast.EmptyStmt); !empty {
+					steps = append(steps, s.Init)
+				}
+			}
+			steps = append(steps, s)
+			if err := w.walk(s.Body.List, &continuation{list, rest}, steps, append(branches, Branch{s.Cond, true})); err != nil {
 				return err
 			}
 			branches = append(branches, Branch{s.Cond, false})

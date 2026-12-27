@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"github.com/iishabakaev/goproof/internal/concrete"
@@ -20,14 +21,15 @@ const (
 	Approximate
 )
 
+// Candidate preserves the solver's leaf values and claimed source path.
 type Candidate struct {
-	Goal   targets.Key
-	Path   paths.Path
-	Inputs []concrete.Value // scalar leaves in targets.Function.Inputs order
-	Result concrete.Value
+	Goal    targets.Key
+	Path    paths.Path
+	Inputs  []concrete.Value // scalar leaves in targets.Function.Inputs order
+	Results []concrete.Value // scalar leaves in targets.Function.Outputs order
 }
 
-// Input preserves one parameter or direct field. Fields is non-nil for
+// Input preserves one parameter, result or direct field. Fields is non-nil for
 // structures, including empty ones. Only scalars use Value.
 type Input struct {
 	Name   string
@@ -47,7 +49,7 @@ func (in Input) Text() string {
 	return "{" + strings.Join(parts, ", ") + "}"
 }
 
-// Reassemble the checked input layout in the same depth-first order.
+// Reassemble the checked value layout in the same depth-first order.
 func input(v *types.Var, values *[]concrete.Value) Input {
 	in := Input{Name: v.Name()}
 	if fields, ok := v.Type().Underlying().(*types.Struct); ok {
@@ -62,13 +64,23 @@ func input(v *types.Var, values *[]concrete.Value) Input {
 	return in
 }
 
+// Witness carries independently replayed values and physical positions.
 type Witness struct {
 	Goal                    targets.Key // includes the function name
 	Condition               string
 	ConditionPos, ReturnPos token.Position
 	Inputs                  []Input
 	Path                    paths.Path
-	Result                  concrete.Value
+	Results                 []Input // one complete value per named result
+}
+
+// ResultText formats the complete tuple in signature order.
+func (w *Witness) ResultText() string {
+	parts := make([]string, len(w.Results))
+	for i, r := range w.Results {
+		parts[i] = r.Name + "=" + r.Text()
+	}
+	return strings.Join(parts, " ")
 }
 
 type Status string
@@ -119,7 +131,7 @@ func replay(ctx context.Context, f targets.Function, c Candidate) (*Witness, err
 	if len(e.Path) != len(c.Path.Branches) {
 		return nil, fmt.Errorf("claimed %d branches, executed %d", len(c.Path.Branches), len(e.Path))
 	}
-	path := paths.Path{Return: e.Return}
+	path := paths.Path{Steps: e.Steps, Return: e.Return}
 	for i, b := range e.Path {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -133,8 +145,11 @@ func replay(ctx context.Context, f targets.Function, c Candidate) (*Witness, err
 	if e.Return != c.Path.Return {
 		return nil, fmt.Errorf("different return statement reached")
 	}
-	if e.Result != c.Result {
-		return nil, fmt.Errorf("claimed result %+v, got %+v", c.Result, e.Result)
+	if !slices.Equal(e.Steps, c.Path.Steps) {
+		return nil, fmt.Errorf("statement order differs from execution")
+	}
+	if !slices.Equal(e.Results, c.Results) {
+		return nil, fmt.Errorf("claimed results %+v, got %+v", c.Results, e.Results)
 	}
 	for i, g := range f.Goals {
 		if err := ctx.Err(); err != nil {
@@ -147,13 +162,20 @@ func replay(ctx context.Context, f targets.Function, c Candidate) (*Witness, err
 			return nil, fmt.Errorf("ensures holds at %v", g.Position)
 		}
 		w := &Witness{Goal: g.Key, Condition: g.Directive.Expr, ConditionPos: g.Position,
-			ReturnPos: f.Package.FileSet.PositionFor(e.Return.Pos(), false), Path: path, Result: e.Result}
+			ReturnPos: f.Package.FileSet.PositionFor(e.Return.Pos(), false), Path: path}
 		values := c.Inputs
 		for param := range f.Signature.Params().Variables() {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			w.Inputs = append(w.Inputs, input(param, &values))
+		}
+		values = e.Results
+		for result := range f.Signature.Results().Variables() {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			w.Results = append(w.Results, input(result, &values))
 		}
 		return w, nil
 	}

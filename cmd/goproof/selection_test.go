@@ -43,6 +43,12 @@ func F(я int, n int) (r int) {
 			"p.go:7:1: Proven p.F ensures я == r\n", "summary: Proven")
 	})
 
+	t.Run("shadow", func(t *testing.T) {
+		selectionZ3(t)
+		dir := tempModule(t)
+		writeSource(t, dir, "p.go", strings.Replace(source, "return я", "{ я := я; return я }", 1))
+		check(t, dir, "", 0, "p.go:7:1: Proven p.F ensures я == r")
+	})
 	for _, tc := range []struct {
 		name, old, replacement, diagnostic string
 		code                               int
@@ -53,7 +59,7 @@ func F(я int, n int) (r int) {
 		{"detached", "func F", "\nfunc F", "7:1: Invalid:", 3},
 		{"name", "== r", "== missing", "7:23: Invalid p.F: unknown name", 3},
 		{"type", "== r", "== true", "7:23: Invalid p.F: expected int, got bool", 3},
-		{"shadow", "return я", "{ я := я; return я }", "9:7: Unknown p.F:", 2},
+		{"compound", "return я", "{ я += я; return я }", "9:7: Unknown p.F:", 2},
 		{"call", "return я", "return Plain(я)", "9:9: Unknown p.F:", 2},
 		{"panic", "return я", "panic(я)", "9:2: Unknown p.F:", 2},
 		{"loop", "return я", "for { return я }", "9:2: Unknown p.F:", 2},

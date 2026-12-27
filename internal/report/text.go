@@ -204,6 +204,6 @@ func witnessText(f Function, name string, w *witness.Witness) string {
 			}
 		}
 	}
-	fmt.Fprintf(&out, "    %s=%s", f.Function.Signature.Results().At(0).Name(), w.Result.Text())
+	out.WriteString("    " + w.ResultText())
 	return out.String()
 }

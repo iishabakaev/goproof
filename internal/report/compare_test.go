@@ -282,3 +282,32 @@ func TestCompareEmptyTag(t *testing.T) {
 		expectComparison(t, base, []byte(bad), 3, "HEAD:")
 	}
 }
+
+func TestCompareResultForms(t *testing.T) {
+	base := compareData(t, compareFixture(t))
+	const single = `"result":{"name":"r","type":"int"}`
+	const pair = `"results":[{"name":"r","type":"int"},{"name":"ok","type":"bool"}]`
+	edit := func(replacement string) []byte { return []byte(strings.Replace(string(base), single, replacement, 1)) }
+	tuple := edit(pair)
+	expectComparison(t, base, tuple, 1, "signature", "ok bool")
+	expectComparison(t, tuple, tuple, 0)
+	for _, bad := range []string{
+		single + "," + pair, `"results":[]`, `"results":null`, `"results":[{"name":"r","type":"int"}]`,
+		strings.Replace(pair, `"ok"`, `"x"`, 1), strings.Replace(pair, `"ok"`, `"_"`, 1),
+		strings.Replace(pair, `"ok"`, `"r"`, 1), strings.Replace(pair, `"bool"`, `"uint8"`, 1),
+		strings.Replace(pair, `"type":"bool"`, `"extra":"bool"`, 1), strings.Replace(pair, `"type":"bool"`, `"type":false`, 1),
+	} {
+		expectComparison(t, tuple, edit(bad), 3, "HEAD:")
+	}
+	expectComparison(t, tuple, []byte(strings.Replace(string(base), ","+single, "", 1)), 3, "result")
+	d := compareFixture(t)
+	f := &d.Packages[0].Functions[1]
+	f.Signature.Results = []JSONParameter{f.Signature.Result, {Name: "ok", Type: "bool"}}
+	f.Signature.Result = JSONParameter{}
+	f.Goals[0].Expr = "ok"
+	valid := compareData(t, d)
+	expectComparison(t, valid, valid, 0)
+	f.Pos.Line = 10
+	f.Requires = []JSONCondition{{Expr: "ok", Pos: JSONPosition{File: "p.go", Line: 7, Byte: 1}}}
+	expectComparison(t, valid, compareData(t, d), 3, "unavailable in requires")
+}

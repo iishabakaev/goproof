@@ -210,7 +210,7 @@ func checkBranches(t *testing.T, f targets.Function, pairs []Pair, want []PairSt
 		if m := p.Candidate; m != nil {
 			yes, no := concrete.Boolean(true), concrete.Boolean(false)
 			if m.Goal != p.Goal || m.Path.Return != returns[k] || !slices.Equal(m.Path.Branches, edges[k]) ||
-				!slices.Equal(m.Inputs, []concrete.Value{yes, no, concrete.Boolean(k == 1)}) || m.Result != concrete.Boolean(k == 2) {
+				!slices.Equal(m.Inputs, []concrete.Value{yes, no, concrete.Boolean(k == 1)}) || m.Results[0] != concrete.Boolean(k == 2) {
 				t.Fatalf("candidate %d: %+v", i, m)
 			}
 		}
@@ -403,7 +403,7 @@ func F(x int)(r int){ return x }
 			var pairs []Pair
 			r := Check(t.Context(), f, solve, func(p Pair) { pairs = append(pairs, p) })
 			if name == "wrong result for replay" {
-				if r.Status != Complete || len(pairs) != 1 || pairs[0].Status != Candidate || pairs[0].Candidate.Result != concrete.Integer(9) {
+				if r.Status != Complete || len(pairs) != 1 || pairs[0].Status != Candidate || pairs[0].Candidate.Results[0] != concrete.Integer(9) {
 					t.Fatal(r, pairs)
 				}
 			} else if r.Status != Error || r.Reason == nil || len(pairs) != 0 {

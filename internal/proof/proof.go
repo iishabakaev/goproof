@@ -31,7 +31,7 @@ type Query struct {
 	Goal      targets.Key
 	PathIndex int // zero-based, in paths.Walk order
 	Formula   string
-	Variables []solver.Variable // read-only, input leaves in declaration order then output
+	Variables []solver.Variable // read-only, input leaves in declaration order then all output leaves
 }
 
 // Solve must observe the supplied context and use solver.Query's response
@@ -164,7 +164,7 @@ func checkQueries(ctx context.Context, f targets.Function, e *formula.Encoder, b
 			return result.stop(err)
 		}
 		for i, x := range exits {
-			// Bind out to this return only. No other goal is assumed.
+			// Bind the outputs to this return only. No other goal is assumed.
 			script := base + x.bind + "(assert " + x.guard + ")\n(assert (not " + q + "))\n"
 			a, err := result.query(ctx, solve, Query{Kind: Violation, Goal: goal.Key, PathIndex: i, Formula: script, Variables: vars})
 			if err != nil {
@@ -254,11 +254,7 @@ func encodePaths(ctx context.Context, f targets.Function, e *formula.Encoder, wa
 			}
 			return &PathLimitError{Limit: pathLimit, Attempted: len(exits) + 1}
 		}
-		g, err := guard(ctx, e, p)
-		if err != nil {
-			return err
-		}
-		bind, err := e.Return(ctx, p.Return.Results[0])
+		g, bind, err := e.Path(ctx, p)
 		if err != nil {
 			return err
 		}
@@ -273,21 +269,6 @@ func encodePaths(ctx context.Context, f targets.Function, e *formula.Encoder, wa
 		return nil, "", errors.New("proof: no return paths")
 	}
 	return exits, combine("or", guards), nil
-}
-
-func guard(ctx context.Context, e *formula.Encoder, p paths.Path) (string, error) {
-	if len(p.Branches) == 0 {
-		return "true", nil
-	}
-	terms := make([]string, len(p.Branches))
-	for i, b := range p.Branches {
-		g, err := e.Branch(ctx, b.Cond, b.Taken)
-		if err != nil {
-			return "", err
-		}
-		terms[i] = g
-	}
-	return combine("and", terms), nil
 }
 
 // combine joins a nonempty list without relying on unary and/or.

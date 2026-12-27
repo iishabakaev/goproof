@@ -144,9 +144,12 @@ func functionDiff(out *strings.Builder, name string, a, b *functionScope) {
 }
 
 func signatureText(s *JSONSignature) string {
-	var inputs []string
-	for _, p := range s.Inputs {
-		inputs = append(inputs, p.Name+" "+p.Type)
+	parameters := func(ps []JSONParameter) string {
+		parts := make([]string, len(ps))
+		for i, p := range ps {
+			parts[i] = p.Name + " " + p.Type
+		}
+		return "(" + strings.Join(parts, ", ") + ")"
 	}
-	return fmt.Sprintf("(%s) (%s %s)", strings.Join(inputs, ", "), s.Result.Name, s.Result.Type)
+	return parameters(s.Inputs) + " " + parameters(resultParameters(s))
 }

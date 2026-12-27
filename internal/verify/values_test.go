@@ -61,6 +61,21 @@ const step Count = 1
 //proof:ensures r == s.N - 1
 func Inc(s S)(r Count){return s.N + step}
 `
+	const field = `package p
+type Count int
+type S struct { N Count }
+//proof:requires s.N == 2147483647
+//proof:ensures r.N == s.N + 1
+//proof:ensures wrapped == (r.N < 0)
+//proof:ensures r.N == s.N
+func Inc(s S)(r S,wrapped bool){
+ var n Count = s.N
+ r = s
+ r.N = n+1
+ if r.N < 0 {wrapped=true}
+ return
+}
+`
 	const raw = "package p\n//proof:ensures r == `a  b`\n//proof:ensures r == \"a b\"\nfunc Value()(r string){return \"a  \\x62\"}"
 	const impossible = `package p
 const A="x"
@@ -94,6 +109,7 @@ func F()(r bool){return !false}
 			{"free", free, []Status{Proven, Violated}},
 			{"bytes", bytes, []Status{Proven, Violated, Proven}},
 			{"large", huge, []Status{sum, Proven, Violated}},
+			{"field", field, []Status{sum, Proven, Violated}},
 			{"raw", raw, []Status{Proven, Violated}},
 			{"impossible", impossible, []Status{Invalid}},
 			{"bool", bools, []Status{Proven, Violated}},
@@ -117,23 +133,32 @@ func F()(r bool){return !false}
 					case "free":
 						w := r.Goals[1].Witnesses[0]
 						a, b := w.Inputs[0].Fields[0].Value, w.Inputs[0].Fields[1].Value
-						if a == b || a.Bytes == "" || b.Bytes == "" || a.Bytes == "s1" || b.Bytes == "s1" || w.Result != a {
+						if a == b || a.Bytes == "" || b.Bytes == "" || a.Bytes == "s1" || b.Bytes == "s1" || w.Results[0].Value != a {
 							t.Fatal(w)
 						}
 					case "nested":
 						w := r.Goals[1].Witnesses[0]
-						if len(w.Path.Branches) != 1 || w.Path.Branches[0].Taken || w.Result != concrete.Boolean(true) ||
+						if len(w.Path.Branches) != 1 || w.Path.Branches[0].Taken || w.Results[0].Value != concrete.Boolean(true) ||
 							w.Inputs[0].Fields[0].Fields[0].Value != concrete.String("secret (exit)") {
 							t.Fatal(w)
 						}
 					case "bytes":
 						w := r.Goals[1].Witnesses[0]
-						if w.Result != concrete.String("�\x00") || w.Inputs[0].Value != concrete.String("\xff\x00") {
+						if w.Results[0].Value != concrete.String("�\x00") || w.Inputs[0].Value != concrete.String("\xff\x00") {
 							t.Fatal(w)
 						}
 					case "large":
-						if arch == "386" && r.Goals[0].Witnesses[0].Result != concrete.Integer(-1<<31) {
+						if arch == "386" && r.Goals[0].Witnesses[0].Results[0].Value != concrete.Integer(-1<<31) {
 							t.Fatal(r)
+						}
+					case "field":
+						w := r.Goals[2].Witnesses[0]
+						want := int64(1 << 31)
+						if arch == "386" {
+							want = -want
+						}
+						if w.Results[0].Fields[0].Value != concrete.Integer(want) || w.Results[1].Value != concrete.Boolean(want < 0) {
+							t.Fatal(w)
 						}
 					}
 				}
@@ -149,7 +174,7 @@ type P struct{ S string }
 //proof:ensures r == "b"
 func F(p P)(r string){return p.S}
 `)
-	// Labels 0 and 1 are "a" and "b". One unknown class has label 2.
+	// Labels 0 and 1 are "a" and "b". Label 2 is empty and 3 is fresh.
 	for _, tc := range []struct {
 		name    string
 		in, out int64
@@ -157,10 +182,11 @@ func F(p P)(r string){return p.S}
 	}{
 		{"valid", 0, 0, Violated},
 		{"different result", 0, 2, Error},
+		{"fresh result", 0, 3, Error},
 		{"false requires", 2, 2, Error},
 		{"negative", -1, 0, Error},
-		{"outside input", 3, 0, Error},
-		{"outside output", 0, 3, Error},
+		{"outside input", 4, 0, Error},
+		{"outside output", 0, 4, Error},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			solve := func(_ context.Context, q proof.Query) (solver.Result, error) {

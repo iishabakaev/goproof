@@ -121,6 +121,9 @@ type Row struct { Id Key; First, hidden bool }
 
 func TestProofKeyDependencies(t *testing.T) {
 	for _, s := range []string{
+		"type T struct{A,B int}\n//proof:ensures r==1\nfunc F()(r int){p:=T{1,2};return p.A}",
+		"type T int\n//proof:ensures r==1\nfunc F()(r int){var _ T;return 1}",
+		"const x=1\n//proof:ensures r==1\nfunc F()(r int){y:=x;return y}",
 		"const true=false\n//proof:ensures r==true\nfunc F()(r bool){return !false}",
 		"const false=true\n//proof:requires false\n//proof:ensures r\nfunc F()(r bool){return true}",
 		"const flag=true\n//proof:ensures r\nfunc F()(r bool){return flag}",
@@ -197,5 +200,86 @@ func F()(r bool){return (2147483647+1) > 0}
 	}
 	if r, err := FromPass(pass); err == nil || len(r.Functions) != 0 {
 		t.Fatal("accepted incomplete constant expression")
+	}
+}
+
+func TestStateBindings(t *testing.T) {
+	const src = `package p
+type V struct{X int}
+const ok = true
+//proof:ensures ok && r.X == x
+func F(x int)(r V, ok bool){
+ var v V
+ x,old,_:=1,x,0
+ if y:=old; y>0 {v.X=y}
+ r,ok=V{X:v.X}, (2147483647+1)>0
+ _ = x
+ return
+}
+`
+	pass := virtualPass(t, "386", map[string]string{"p.go": src})
+	r, err := FromPass(pass)
+	if err != nil || r.Functions[0].Status != Ready {
+		t.Fatal(r, err)
+	}
+	f := r.Functions[0]
+	if len(f.Outputs) != 2 || f.Outputs[0].Place.Root != f.Signature.Results().At(0) || f.Outputs[0].Place.Path != ".X" || f.Outputs[1].Place.Root != f.Signature.Results().At(1) || f.DependentContract() {
+		t.Fatal(f)
+	}
+	// Removing any one binding on this supported body must fail closed.
+	for n := range ast.Preorder(f.Decl.Body) {
+		info := pass.TypesInfo
+		bad := func() {
+			t.Helper()
+			if r, err := FromPass(pass); err == nil || len(r.Functions) != 0 {
+				t.Errorf("accepted missing binding for %T at %v", n, pass.Fset.Position(n.Pos()))
+			}
+		}
+		switch x := n.(type) {
+		case *ast.Ident:
+			for _, m := range []map[*ast.Ident]types.Object{info.Uses, info.Defs} {
+				if v := m[x]; v != nil {
+					delete(m, x)
+					bad()
+					m[x] = v
+				}
+			}
+		case *ast.SelectorExpr:
+			v := info.Selections[x]
+			delete(info.Selections, x)
+			bad()
+			info.Selections[x] = v
+		}
+		if x, ok := n.(ast.Expr); ok {
+			if tv, ok := info.Types[x]; ok {
+				delete(info.Types, x)
+				bad()
+				if tv.Value != nil {
+					blank := tv
+					blank.Value = nil
+					info.Types[x] = blank
+					bad()
+				}
+				info.Types[x] = tv
+			}
+		}
+	}
+}
+
+func TestStateContractScope(t *testing.T) {
+	for _, tc := range []struct{ directive, reason string }{
+		{"requires ok", "unavailable in requires"},
+		{"ensures local", "unknown name"},
+		{"ensures out.Missing == 0", "unknown or inaccessible field"},
+	} {
+		s := "package p\nconst ok=true\ntype V struct{X int}\n//proof:" + tc.directive + "\n//proof:ensures ok\nfunc F()(out V, ok bool){local:=true;return V{},local}"
+		got, err := FromPass(virtualPass(t, "amd64", map[string]string{"p.go": s}))
+		if err != nil || len(got.Functions) != 1 {
+			t.Fatal(got, err)
+		}
+		f := got.Functions[0]
+		if f.Status != Invalid || len(f.Diagnostics) != 1 || f.Diagnostics[0].Position.Line != 4 || !strings.Contains(f.Diagnostics[0].Message, tc.reason) {
+			t.Fatal(f)
+		}
 	}
 }

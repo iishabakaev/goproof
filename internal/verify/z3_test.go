@@ -67,7 +67,7 @@ func TestZ3Allocate(t *testing.T) {
 			if len(r.Errors) != 0 || w.Goal.Function != "Allocate" || w.Condition != "result <= limit" ||
 				w.ConditionPos.Line != 8 || w.ConditionPos.Column != 1 || w.ReturnPos.Line != 14 || w.ReturnPos.Column != 3 ||
 				w.ReturnPos.Filename != f.Package.Files[0].Name || w.ConditionPos.Filename != w.ReturnPos.Filename ||
-				!reflect.DeepEqual(w.Inputs, want) || w.Result != concrete.Integer(13) || w.Path.Return != stmt.Body.List[0] ||
+				!reflect.DeepEqual(w.Inputs, want) || w.Results[0].Value != concrete.Integer(13) || w.Path.Return != stmt.Body.List[0] ||
 				!slices.Equal(w.Path.Branches, []paths.Branch{{Cond: stmt.Cond, Taken: true}}) {
 				t.Fatal(w)
 			}
@@ -107,7 +107,7 @@ func Identity(x int) (r int) { return x }
 		outcomes(t, r, Violated, Proven)
 		w := r.Goals[0].Witnesses[0]
 		minInt := concrete.Integer(-1 << 63)
-		if w.Inputs[0].Value != minInt || w.Result != minInt {
+		if w.Inputs[0].Value != minInt || w.Results[0].Value != minInt {
 			t.Fatal(w)
 		}
 	}
@@ -138,7 +138,7 @@ func Inc(x int) (r int) { return x+1 }
 	got = cache.CheckAll(t.Context(), []targets.Function{wide, narrow}, budget, nil)
 	outcomes(t, got[0], Proven)
 	outcomes(t, got[1], Violated)
-	if got[0].Parameters[0] != "-in" || got[1].Goals[0].Witnesses[0].Result != concrete.Integer(-1<<31) {
+	if got[0].Parameters[0] != "-in" || got[1].Goals[0].Witnesses[0].Results[0].Value != concrete.Integer(-1<<31) {
 		t.Fatal(got)
 	}
 

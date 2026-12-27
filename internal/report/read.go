@@ -78,6 +78,13 @@ func checkShape(dec *json.Decoder, t reflect.Type, key string) error {
 				return fmt.Errorf("%s: %w", name, err)
 			}
 		}
+		if t == reflect.TypeFor[JSONSignature]() {
+			if seen["result"] == seen["results"] {
+				return fmt.Errorf("expected exactly one of result and results")
+			}
+			delete(fields, "result")
+			delete(fields, "results")
+		}
 		for name := range fields {
 			if name == "externalConstants" {
 				if seen[name] {

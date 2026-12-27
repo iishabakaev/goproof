@@ -1,0 +1,112 @@
+package concrete
+
+import (
+	"fmt"
+	"go/ast"
+	"go/types"
+	"math/big"
+
+	"github.com/iishabakaev/goproof/internal/subset"
+)
+
+func zero(t types.Type) operand {
+	v := operand{kind: subset.Kind(t)}
+	switch v.kind {
+	case types.Int:
+		v.n = new(big.Int)
+	case types.Invalid:
+		fields := t.Underlying().(*types.Struct)
+		v.fields = make([]operand, 0, fields.NumFields())
+		for field := range fields.Fields() {
+			v.fields = append(v.fields, zero(field.Type()))
+		}
+	}
+	return v
+}
+
+// Only scalar leaves live in vars. Reading a record captures a fresh
+// temporary, independent of all later writes to its source or copies.
+func (e evaluator) read(p subset.Place, t types.Type) (operand, error) {
+	fields, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		v, found := e.vars[p]
+		if !found {
+			return operand{}, fmt.Errorf("unbound leaf %s%s", p.Root.Name(), p.Path)
+		}
+		return v, nil
+	}
+	var v operand
+	for field := range fields.Fields() {
+		f, err := e.read(p.Field(field), field.Type())
+		if err != nil {
+			return operand{}, err
+		}
+		v.fields = append(v.fields, f)
+	}
+	return v, nil
+}
+
+func (e evaluator) store(p subset.Place, t types.Type, v operand) {
+	if fields, ok := t.Underlying().(*types.Struct); ok {
+		for i, f := range v.fields {
+			field := fields.Field(i)
+			e.store(p.Field(field), field.Type(), f)
+		}
+	} else {
+		e.vars[p] = v
+	}
+}
+
+func (e evaluator) literal(lit *ast.CompositeLit) (operand, error) {
+	t := e.info.TypeOf(lit)
+	v := zero(t)
+	for i, x := range lit.Elts {
+		if kv, ok := x.(*ast.KeyValueExpr); ok {
+			field := e.uses[kv.Key.(*ast.Ident)]
+			_, index, _ := types.LookupFieldOrMethod(t, false, field.Pkg(), field.Name())
+			i = index[0]
+			x = kv.Value
+		}
+		f, err := e.expr(x)
+		if err != nil {
+			return operand{}, err
+		}
+		v.fields[i] = f
+	}
+	return v, nil
+}
+
+func (e evaluator) list(exprs []ast.Expr) ([]operand, error) {
+	values := make([]operand, len(exprs))
+	for i, x := range exprs {
+		v, err := e.expr(x)
+		if err != nil {
+			return nil, err
+		}
+		values[i] = v
+	}
+	return values, nil
+}
+
+func (e evaluator) assign(lhs, rhs []ast.Expr) error {
+	values, err := e.list(rhs)
+	if err != nil {
+		return err
+	}
+	// LHS addresses are fixed paths with no side effects in this subset.
+	for i, x := range lhs {
+		if err := e.ctx.Err(); err != nil {
+			return err
+		}
+		p, t := subset.Destination(x, e.info)
+		if p.Root == nil {
+			continue
+		}
+		if len(values) == 0 {
+			e.store(p, t, zero(t))
+		} else {
+			e.store(p, t, values[i])
+		}
+	}
+	return nil
+}

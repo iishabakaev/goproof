@@ -62,8 +62,8 @@ func TestTextAllocate(t *testing.T) {
 	f := in.Functions[0]
 	stmt := f.Decl.Body.List[0].(*ast.IfStmt)
 	n := concrete.Integer
-	c := witness.Candidate{Goal: f.Goals[0].Key, Inputs: []concrete.Value{n(8), n(10), n(5)}, Result: n(13),
-		Path: paths.Path{Branches: []paths.Branch{{Cond: stmt.Cond, Taken: true}}, Return: stmt.Body.List[0].(*ast.ReturnStmt)}}
+	c := witness.Candidate{Goal: f.Goals[0].Key, Inputs: []concrete.Value{n(8), n(10), n(5)}, Results: []concrete.Value{n(13)},
+		Path: paths.Path{Steps: []ast.Stmt{stmt}, Branches: []paths.Branch{{Cond: stmt.Cond, Taken: true}}, Return: stmt.Body.List[0].(*ast.ReturnStmt)}}
 	got := witness.Check(t.Context(), f, c, witness.Exact)
 	if got.Status != witness.Violated {
 		t.Fatal(got.Reason)
@@ -107,8 +107,8 @@ func Flip(x bool) (answer bool) {
 	f := in.Functions[0]
 	body := f.Decl.Body.List
 	stmt := body[0].(*ast.IfStmt)
-	c := witness.Candidate{Goal: f.Goals[0].Key, Inputs: []concrete.Value{concrete.Boolean(true)}, Result: concrete.Boolean(false),
-		Path: paths.Path{Branches: []paths.Branch{{Cond: stmt.Cond, Taken: false}}, Return: body[1].(*ast.ReturnStmt)}}
+	c := witness.Candidate{Goal: f.Goals[0].Key, Inputs: []concrete.Value{concrete.Boolean(true)}, Results: []concrete.Value{concrete.Boolean(false)},
+		Path: paths.Path{Steps: []ast.Stmt{stmt}, Branches: []paths.Branch{{Cond: stmt.Cond, Taken: false}}, Return: body[1].(*ast.ReturnStmt)}}
 	got := witness.Check(t.Context(), f, c, witness.Exact)
 	if got.Status != witness.Violated {
 		t.Fatal(got.Reason)

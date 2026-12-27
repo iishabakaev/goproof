@@ -69,22 +69,20 @@ func (e *Encoder) collectStrings(ctx context.Context) error {
 			}
 		}
 	}
+	// Zero initialization is a known value in addition to the N classes
+	// introduced by inputs. Its label depends on the literals above.
+	t.add("")
 	count := len(t.values)
 	for _, leaf := range e.fn.Inputs {
 		if leaf.Kind == types.String {
 			count++
 		}
 	}
-	// Try the empty string first, then short printable representatives.
-	for i := 0; len(t.values) < count; i++ {
+	for i := 1; len(t.values) < count; i++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		s := ""
-		if i != 0 {
-			s = "s" + strconv.Itoa(i)
-		}
-		t.add(s)
+		t.add("s" + strconv.Itoa(i))
 	}
 	return nil
 }
