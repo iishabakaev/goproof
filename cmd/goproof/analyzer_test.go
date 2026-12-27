@@ -13,6 +13,7 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/iishabakaev/goproof/internal/analyzer"
+	"github.com/iishabakaev/goproof/report"
 )
 
 // Run from the repository root with Z3 on PATH:
@@ -20,6 +21,75 @@ import (
 //	z3 -version && go test -count=1 -v -run '^TestAnalyzer' ./cmd/goproof
 func TestAnalyzerAllocate(t *testing.T) {
 	testAllocate(t, buildVettool(t))
+}
+
+func TestAnalyzerTestBindings(t *testing.T) {
+	selectionZ3(t)
+	bin, vet := buildCLI(t), buildVettool(t)
+	const src = `package p
+const want = true // want +1 "Violated p.Direct r == true r=false"
+//proof:ensures r == true
+func Direct()(r bool){return false}
+//proof:ensures r == true
+func Good()(r bool){return !false} // want +1 "Invalid p.Missing: unknown name"
+//proof:ensures r == onlyTest
+func Missing()(r int){return 1} // want +1 "Violated p.Body !r r=true"
+//proof:ensures !r
+func Body()(r bool){return true} // want +1 "Violated p.Indirect r == want r=false"
+//proof:ensures r == want
+func Indirect()(r bool){return false}
+`
+	const extra = "package p\nconst true = false\nconst onlyTest = 1\n"
+	for _, arch := range []string{"386", "amd64"} {
+		t.Run(arch, func(t *testing.T) {
+			t.Setenv("GOOS", "linux")
+			t.Setenv("GOARCH", arch)
+			t.Setenv("CGO_ENABLED", "0")
+			t.Setenv("GOFLAGS", "")
+			dir := tempModule(t)
+			writeSource(t, dir, "p.go", src)
+			a := analyzer.New(30*time.Second, nil)
+			for _, tests := range []bool{false, true} {
+				if tests {
+					writeSource(t, dir, "p_test.go", extra)
+				}
+				out, stderr, code := runCLI(t, bin, dir, nil, "-json", ".")
+				doc := decodeReport(t, out)
+				if code != 3 || stderr != "" || doc.Incomplete || len(doc.Packages) != 1 {
+					t.Fatal(code, out, stderr)
+				}
+				var statuses []report.Status
+				for _, f := range doc.Packages[0].Functions {
+					statuses = append(statuses, f.Status)
+				}
+				if !slices.Equal(statuses, []report.Status{report.Violated, report.Proven, report.Invalid, report.Violated, report.Violated}) {
+					t.Fatalf("CLI with tests=%t: %s", tests, out)
+				}
+				out, stderr, code = runCLI(t, "go", dir, nil, "vet", "-vettool="+vet, ".")
+				got := out + stderr
+				if code != 1 || strings.Count(got, " p.") != 4 {
+					t.Errorf("vet with tests=%t: exit %d: %s", tests, code, got)
+				}
+				for _, want := range []string{
+					"p.go:3:1: Violated p.Direct r == true r=false",
+					`p.go:7:22: Invalid p.Missing: unknown name "onlyTest"`,
+					"p.go:9:1: Violated p.Body !r r=true",
+					"p.go:11:1: Violated p.Indirect r == want r=false",
+				} {
+					if !strings.Contains(got, want) {
+						t.Errorf("vet with tests=%t: missing %q in %s", tests, want, got)
+					}
+				}
+				// Reuse a single analyzer across ordinary and augmented passes.
+				results := analysistest.Run(t, dir, a, ".")
+				if !slices.ContainsFunc(results, func(r *analysistest.Result) bool {
+					return r.Action.Package.Name == "p" && (len(r.Action.Package.Syntax) == 2) == tests && len(r.Diagnostics) == 4
+				}) {
+					t.Errorf("missing diagnostics for package with tests=%t", tests)
+				}
+			}
+		})
+	}
 }
 
 func buildVettool(t *testing.T) string {

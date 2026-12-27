@@ -141,6 +141,114 @@ func TestFromPassSelection(t *testing.T) {
 	}
 }
 
+func TestFromPassNonTestPackage(t *testing.T) {
+	const src = `package p
+import u "unsafe"
+const want = true
+const wide = u.Sizeof(int(0)) == 8
+//proof:ensures r == true
+func Direct()(r bool){return false}
+//proof:ensures r == true
+func Good()(r bool){return !false}
+//proof:ensures r == onlyTest
+func Missing()(r int){return 1}
+//proof:ensures !r
+func Body()(r bool){return true}
+//proof:ensures r == want
+func Indirect()(r bool){return false}
+`
+	const extra = "package p\nconst true = false\nconst onlyTest = 1\ntype int = int8\n"
+	for _, arch := range []string{"386", "amd64"} {
+		t.Run(arch, func(t *testing.T) {
+			pass := virtualPass(t, arch, map[string]string{"p.go": src, "p_test.go": extra})
+			driver := pass.Pkg.Scope()
+			original := pass.TypesInfo
+			for i := range 3 {
+				if i == 2 {
+					pass.Files = pass.Files[:1] // driver filtered only the trees
+				}
+				got, err := FromPass(pass)
+				if err != nil || len(got.Functions) != 5 {
+					t.Fatal(got, err)
+				}
+				p := got.Packages[0]
+				if !slices.Equal(p.Selected, []string{"p.go"}) || p.Files[0].AST != pass.Files[0] || p.FileSet != pass.Fset || p.TypesSizes != pass.TypesSizes {
+					t.Fatalf("changed file selection, positions or sizes: %+v", p)
+				}
+				for i, f := range got.Functions {
+					if i == 2 {
+						if f.Status != Invalid || len(f.Diagnostics) != 1 || f.Diagnostics[0].Message != `unknown name "onlyTest"` || f.Signature.Results().At(0).Type() != types.Typ[types.Int] {
+							t.Errorf("test-only name or type visible: %+v", f)
+						}
+					} else if f.Status != Ready || f.DependentContract() != (i == 4) {
+						t.Errorf("unexpected binding: %+v", f)
+					}
+				}
+				body := got.Functions[3].Decl.Body.List[0].(*ast.ReturnStmt).Results[0]
+				scope := p.TypesInfo.Scopes[pass.Files[0]].Parent()
+				if scope.Lookup("true") != nil || scope.Lookup("want").(*types.Const).Val().String() != "true" ||
+					(scope.Lookup("wide").(*types.Const).Val().String() == "true") != (arch == "amd64") ||
+					p.TypesInfo.Types[body].Value.String() != "true" {
+					t.Error("did not recover ordinary constants, sizes and body")
+				}
+				if pass.Pkg.Scope() != driver || pass.TypesInfo != original || driver.Lookup("want").(*types.Const).Val().String() != "false" ||
+					original.Types[body].Value.String() != "false" || original.Scopes[pass.Files[0]].Parent() != driver {
+					t.Fatal("mutated driver's package or type information")
+				}
+			}
+		})
+	}
+}
+
+func TestFromPassTestOnlyDependency(t *testing.T) {
+	pass := virtualPass(t, "amd64", map[string]string{
+		"p.go":      "package p\n//proof:ensures r == 1\nfunc F()(r int){return onlyTest}",
+		"p_test.go": "package p\nconst onlyTest = 1",
+	})
+	if got, err := FromPass(pass); err == nil || !strings.Contains(err.Error(), "onlyTest") || len(got.Functions) != 0 {
+		t.Fatalf("expected type error in ordinary package, got %+v, %v", got, err)
+	}
+	// If another ordinary file is missing, simply checking the remaining
+	// tree would silently turn the package constant back into a builtin.
+	files := map[string]string{
+		"a.go": "package p\n//proof:ensures r == true\nfunc F()(r bool){return false}",
+		"b.go": "package p\nconst true = false",
+	}
+	pass = virtualPass(t, "amd64", files)
+	pass.Files = pass.Files[:1]
+	got, err := FromPass(pass)
+	if err != nil || len(got.Functions) != 1 || !got.Functions[0].DependentContract() || got.Packages[0].TypesInfo != pass.TypesInfo {
+		t.Fatalf("lost ordinary package binding: %+v, %v", got, err)
+	}
+	files["p_test.go"] = "package p\nconst onlyTest = 1"
+	pass = virtualPass(t, "amd64", files)
+	pass.Files = pass.Files[:1]
+	if _, err := FromPass(pass); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("expected incomplete package, got %v", err)
+	}
+}
+
+func TestFromPassNonTestImports(t *testing.T) {
+	pass := virtualPass(t, "amd64", map[string]string{
+		"a.go":      "package p\nimport \"math\"\nconst limit = math.MaxInt32",
+		"b.go":      "package p\nimport m \"math\"\n//proof:ensures r == m.MaxInt32 && r == limit\nfunc F()(r int){return m.MaxInt32}",
+		"p_test.go": "package p\nconst true = false",
+	})
+	got, err := FromPass(pass)
+	if err != nil || len(got.Functions) != 1 || got.Functions[0].Status != Ready {
+		t.Fatal(got, err)
+	}
+	checked := got.Functions[0].Goals[0].Checked
+	field := checked.Expr.(*ast.BinaryExpr).X.(*ast.BinaryExpr).Y.(*ast.SelectorExpr).Sel
+	if checked.Uses[field] != pass.Pkg.Imports()[0].Scope().Lookup("MaxInt32") {
+		t.Fatal("lost driver's import resolution")
+	}
+	delete(pass.TypesInfo.Defs, pass.Files[1].Imports[0].Name)
+	if _, err := FromPass(pass); err == nil || !strings.Contains(err.Error(), "import binding") {
+		t.Fatalf("expected missing import binding, got %v", err)
+	}
+}
+
 func TestProofKey(t *testing.T) {
 	const src = "package p\n//proof:requires x\n//proof:ensures r == x\nfunc F(x bool) (r bool) { return x }"
 	key := func(arch, code string) string {
