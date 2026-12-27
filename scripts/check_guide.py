@@ -50,6 +50,10 @@ PAGES = {
         "restore-rules": "workshop",
         "span386": "workshop",
         "span64": "workshop",
+        "prepare-seats": "ok",
+        "group-size": "group-size",
+        "group-tickets": "group-tickets",
+        "group-tests": "group-tests",
     },
     "docs/guide/cli.md": {
         "install": "ok",
@@ -269,9 +273,14 @@ def check_snapshots(root, kind):
             raise ValueError(f"{path}: expected {expected}, actual {actual}")
 
 
+def workshop_snippets(*, booking=False):
+    rules, seats = Path(WORKSHOP).read_text().split("## 11. Group booking\n")
+    return re.findall(r"^```go\n(.*?)^```$", seats if booking else rules, re.M | re.S)
+
+
 def prepare_workshop(root):
     """Paste the guide's Go blocks into the reader's scratch module."""
-    snippets = re.findall(r"^```go\n(.*?)^```$", Path(WORKSHOP).read_text(), re.M | re.S)
+    snippets = workshop_snippets()
     functions = [s for s in snippets if s.startswith("//proof:")]
     test, = [s for s in snippets if not s.startswith("//proof:")]
     with (root / "rules.go").open("a") as source:
@@ -286,6 +295,29 @@ def prepare_workshop(root):
 def check_output(root, name, kind, output):
     if name == "prepare-workshop":
         prepare_workshop(root)
+    elif name == "prepare-seats":
+        size, *_ = workshop_snippets(booking=True)
+        (root / "seats/seats.go").write_text(size)
+    elif kind in ("group-size", "group-tickets"):
+        size_only = kind == "group-size"
+        count = 1 if size_only else 2
+        require(output, "package example.org/workshop/seats\n",
+                f"summary: Proven functions={count} open=0 incomplete=false")
+        if (output.count(": Proven seats.Size ensures ") != 3 or
+                output.count(": Proven seats.Ticket ensures ") != (0 if size_only else 5)):
+            raise ValueError("unexpected group booking goals")
+        if size_only:
+            _, ticket, test, *_ = workshop_snippets(booking=True)
+            source = root / "seats/seats.go"
+            with source.open("a") as out:
+                out.write("\n" + ticket)
+            example = Path("examples/workshop/seats")
+            if source.read_bytes() != (example / "seats.go").read_bytes():
+                raise ValueError(f"{WORKSHOP}: booking code differs from {example}/seats.go")
+            require((example / "seats_test.go").read_text(), test)
+            (root / "seats/seats_test.go").write_text(test)
+    elif kind == "group-tests":
+        require(output, "--- PASS: TestTicket (", "--- PASS: TestEmpty (")
     elif kind == "workshop":
         require(output, "package example.org/workshop\n",
                 "summary: Proven functions=10 open=0 incomplete=false")

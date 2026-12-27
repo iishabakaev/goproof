@@ -68,7 +68,7 @@ with sync_playwright() as playwright:
                 assert rows == [rows[0]] * 7, rows
             if path == EXAMPLES:
                 assert count == 0
-                assert page.locator("article pre code.language-go").count() == 11
+                assert page.locator("article pre code.language-go").count() == 17
             assert page.reload().status == 200
             assert page.url == BASE + path
             assert check_page(page, width) == count
@@ -92,12 +92,14 @@ with sync_playwright() as playwright:
 
         page.goto(BASE + "guide/")
         navigate(page, width, 6, EXAMPLES, "guide")
-        page.get_by_role("link", name="Apply quotas and roll back").click()
-        page.wait_for_url(BASE + EXAMPLES + "#10-batch-sizing", timeout=5000)
-        assert page.locator('h2[id="10-batch-sizing"]').evaluate(
-            "el => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }"
-        )
-        page.screenshot(path=output / f"{width}-batch.png")
+        for label, anchor in (("Apply quotas and roll back", "10-batch-sizing"),
+                              ("Verify a group booking", "11-group-booking")):
+            page.get_by_role("link", name=label).click()
+            page.wait_for_url(BASE + EXAMPLES + "#" + anchor, timeout=5000)
+            assert page.locator(f'h2[id="{anchor}"]').evaluate(
+                "el => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }"
+            )
+            page.screenshot(path=output / f"{width}-{anchor}.png")
 
         page.goto(BASE + "guide/cli/")
         if page.locator("details.toc").is_visible():

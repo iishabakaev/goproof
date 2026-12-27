@@ -18,8 +18,9 @@ of [`Allocate`](../../examples/allocate/allocate.go) and reproduce a bug in a Go
 ## Check your code
 
 - [Write your first contract](contracts.md) in an existing Go package.
-- [Try ten worked examples](examples.md), from clamping a percentage to
-  [sizing a batch under a quota](examples.md#10-batch-sizing).
+- [Try eleven worked examples](examples.md). Start with a percentage,
+  [size a batch under a quota](examples.md#10-batch-sizing) or
+  [verify a group booking](examples.md#11-group-booking).
 - [Check the supported syntax](contracts.md#expressions-and-go-bodies)
   before annotating a function.
 - [Choose packages, build tags and a target](cli.md#select-packages-and-a-target).

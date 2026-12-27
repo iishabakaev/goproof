@@ -1,8 +1,9 @@
-# Ten Go contract examples
+# Eleven Go contract examples
 
 Pick a rule and predict which promise a small edit will break.
-Run `goproof .` to find out. Each example stands on its own.
-[Set up a scratch package](#run-a-case) once.
+Examples 1–10 work with GoProof v1.0.0 and share a
+[scratch package](#run-a-case). The final exercise has its own setup
+and uses features planned for v1.1.0.
 
 - **First contracts** · [Clamp a percentage](#1-percentages) ·
   [Count free seats](#2-seats) · [Control editing](#3-edit-access)
@@ -12,6 +13,7 @@ Run `goproof .` to find out. Each example stands on its own.
   [Split a request](#8-backup-stock)
 - **Advanced** · [Prevent skipped stages](#9-review-stages) ·
   [Apply quotas and roll back](#10-batch-sizing)
+- **Final exercise** · [Verify a group booking](#11-group-booking)
 
 ## Run a case
 
@@ -33,9 +35,9 @@ go mod init example.org/workshop
 printf 'package workshop\n\n' > rules.go
 ```
 
-Paste any function below into `rules.go` after the package line, including
-its comments. Keep each `//proof:` directive on one source line even if it
-wraps on screen. To try all ten, use the complete
+Paste any function from examples 1–10 into `rules.go` after the package
+line, including its comments. Keep each `//proof:` directive on one source
+line even if it wraps on screen. To try all ten, use the complete
 [source](../../examples/workshop/rules.go) as `rules.go`. Run this command
 before each edit, after the edit and again after the fix.
 
@@ -454,3 +456,209 @@ that it actually commits or rolls back the reservation.
 
 When adapting a rule, [compare proof scope](cli.md#compare-proof-scope)
 to catch a lost promise or a temporary restriction left in place.
+
+## 11. Group booking
+
+A hall has 800 numbered seats. Bookings fill it from the front. With
+three seats free, a group of three gets seats 798, 799 and 800. What
+should happen if someone asks for the **fourth** ticket? There is no
+fourth ticket, but the booking still stands and no seats remain.
+
+**Version.** This exercise needs structs, calls with multiple results,
+slice indexing and a loop. GoProof v1.0.0 cannot verify it. Support is
+planned for v1.1.0. Until then, use a
+[working copy](../../CONTRIBUTING.md#test-a-working-copy) that includes
+this exercise. With Go 1.26+ and Z3 on `PATH`, run
+`go install ./cmd/goproof` at the repository root. Make sure that
+binary comes first on `PATH`.
+
+Use the [scratch module](#run-a-case) from the earlier exercises, or
+run `go mod init example.org/workshop` in an empty directory outside
+a Go workspace. Run the following commands from that module's root.
+
+<!-- # check prepare-seats exit=0 expect=ok -->
+```sh
+mkdir seats
+```
+
+### Decide whether the group fits
+
+Save this as `seats/seats.go`. The caller guarantees a valid free count.
+A request must have kind `"group"` and ask for at least one seat.
+Book the whole group or refuse it. Keep the request unrestricted in
+`requires` so the proof covers every reason for refusal.
+
+```go
+package seats
+
+const Group = "group"
+
+type Request struct {
+	Kind string
+	Size int
+}
+
+//proof:requires 0 <= free && free <= 800
+//proof:ensures ok == (r.Kind == Group && r.Size > 0 && r.Size <= free)
+//proof:ensures !ok || count == r.Size
+//proof:ensures ok || count == 0
+func Size(r Request, free int) (count int, ok bool) {
+	if r.Kind != Group || r.Size <= 0 || r.Size > free {
+		return 0, false
+	}
+	return r.Size, true
+}
+```
+
+<!-- # check group-size exit=0 expect=group-size -->
+```sh
+goproof ./seats
+```
+
+Expect three `Proven` goals and exit 0. The first specifies exactly when
+to accept. The other two tie the count to that decision. An accepted
+group gets its full size and a rejected group gets zero.
+
+### Issue the tickets
+
+Append this block to the same file. The input slice `q` must contain
+exactly one request for a booking to succeed. The output `seat` answers
+a question about position `k`, counting from zero. The other two results
+describe the whole booking.
+
+```go
+//proof:requires 0 <= free && free <= 800
+//proof:ensures booked == (len(q) == 1 && q[0].Kind == Group && q[0].Size > 0 && q[0].Size <= free)
+//proof:ensures !booked || (len(q) == 1 && left+q[0].Size == free)
+//proof:ensures booked || (left == free && seat == 0)
+//proof:ensures !booked || len(q) != 1 || k < 0 || k >= q[0].Size || seat == 801-free+k
+//proof:ensures !booked || len(q) != 1 || (0 <= k && k < q[0].Size) || seat == 0
+func Ticket(q []Request, free, k int) (seat, left int, booked bool) {
+	if len(q) != 1 {
+		return 0, free, false
+	}
+	n, ok := Size(q[0], free)
+	if !ok {
+		return 0, free, false
+	}
+	first := 801 - free
+	tickets := make([]int, n)
+	for i := range tickets {
+		tickets[i] = first + i
+	}
+	if k < 0 || k >= len(tickets) {
+		return 0, free - n, true
+	}
+	return tickets[k], free - n, true
+}
+```
+
+<!-- # check group-tickets exit=0 expect=group-tickets -->
+```sh
+goproof ./seats
+```
+
+Expect eight `Proven` goals and exit 0, three for `Size` and five for
+`Ticket`. Follow the checks in order.
+
+1. **Check the length before reading.** The first branch rejects a nil,
+   empty or multi-request slice. Each promise that reads `q[0]` also
+   checks the length first. Short-circuit evaluation skips the read
+   when it would be unsafe.
+2. **Check the call.** GoProof verifies `Size` and checks its precondition
+   at the call site. `Ticket` passes the same `free` it received. On
+   success, `1 <= n && n <= free`, so the new slice has at most 800
+   elements. On refusal, `left` must still equal `free`.
+3. **Check the loop invariant.** The hall already has `800-free`
+   occupied seats, so numbering starts at `801-free`. Before iteration
+   `i`, every position `0 <= j < i` holds `first+j`. The remaining
+   entries are zero. This holds at the start because the filled part
+   is empty. Each step writes one in-bounds entry and extends that
+   part by one. After `n` steps the last seat is `801-free+n-1`, at
+   most 800.
+4. **Observe one position.** Nothing in the loop depends on `k`. Since
+   `k` can be any `int`, proving the fourth promise covers every ticket
+   in that same sequence. Outside the slice, the fifth promise requires
+   seat 0. Neither case changes how many seats the group booked.
+
+Try replacing `for i := range tickets {` with
+`for i := 0; i < len(tickets); i++ {`. The same eight goals hold.
+GoProof recognizes this full pass over a fresh local `[]int` with one
+write per step. It does not infer invariants for arbitrary loops.
+The result describes the returned values. It cannot guarantee available
+memory or that a caller persists the reservation.
+
+### Reproduce three defects
+
+Save this as `seats/seats_test.go`. The first test checks every ticket
+in the example and one position beyond it. The second keeps an empty
+request in scope.
+
+```go
+package seats
+
+import "testing"
+
+func TestTicket(t *testing.T) {
+	q := []Request{{Group, 3}}
+	for k, want := range []int{798, 799, 800, 0} {
+		seat, left, booked := Ticket(q, 3, k)
+		if seat != want || left != 0 || !booked {
+			t.Errorf("k=%d: got (%d, %d, %t), want (%d, 0, true)",
+				k, seat, left, booked, want)
+		}
+	}
+}
+
+func TestEmpty(t *testing.T) {
+	seat, left, booked := Ticket([]Request{}, 3, 0)
+	if seat != 0 || left != 3 || booked {
+		t.Errorf("empty request: got (%d, %d, %t)", seat, left, booked)
+	}
+}
+```
+
+<!-- # check group-tests exit=0 expect=group-tests -->
+```sh
+go test -count=1 -v ./seats
+```
+
+Start with a passing test. Make each edit below **separately** in
+`Ticket`. Run `goproof ./seats` and `go test -count=1 ./seats` after
+each edit. Expect `Violated` and a failing test, both with exit 1.
+The solver can find a different example. To replay the exact input
+below each edit, put its extra `//proof:requires` line directly above
+`func Ticket` and run `goproof ./seats` again. Remove the line and fix
+the defect before trying the next edit.
+
+**Repeated numbers.** Change `tickets[i] = first + i` to
+`tickets[i] = first`. At `k=1` the second ticket is 798 instead of
+799. Seven goals still hold. Adding the index back fixes the fourth
+promise of `Ticket`.
+
+```go
+//proof:requires len(q) == 1 && q[0].Kind == Group && q[0].Size == 3 && free == 3 && k == 1
+```
+
+**Lost booking.** Change `return 0, free - n, true` to
+`return 0, free, true`. At `k=3` the result is `(0, 3, true)` instead
+of `(0, 0, true)`. The second promise fails. Subtract the group size
+even when the requested ticket does not exist.
+
+```go
+//proof:requires len(q) == 1 && q[0].Kind == Group && q[0].Size == 3 && free == 3 && k == 3
+```
+
+**Early read.** Move `n, ok := Size(q[0], free)` above the length
+check. For `Ticket([]Request{}, 3, 0)`, Go panics instead of returning
+`(0, 3, false)`. Look for `index 0 out of bounds for length 0`.
+All five `Ticket` goals require a safe return, so all five fail at
+the read. Move the call back below the guard.
+
+```go
+//proof:requires q != nil && len(q) == 0 && free == 3 && k == 0
+```
+
+Remove the extra precondition and restore the [original function](../../examples/workshop/seats/seats.go).
+Check for eight proven goals again. The [full Go tests](../../examples/workshop/seats/seats_test.go)
+also exercise refusals, both ends of the hall and a negative index.

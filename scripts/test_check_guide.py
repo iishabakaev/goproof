@@ -75,13 +75,16 @@ exit 99
         )
         self.run_checker(
             0,
-            "examples run: 51",
+            "examples run: 55",
             "rules expected=0/workshop actual=0/workshop",
             "empty-slot expected=1/empty-slot actual=1/empty-slot",
             "replay-slot expected=1/slot-failure actual=1/slot-failure",
             "restore-rules expected=0/workshop actual=0/workshop",
             "span386 expected=0/workshop actual=0/workshop",
             "span64 expected=0/workshop actual=0/workshop",
+            "group-size expected=0/group-size actual=0/group-size",
+            "group-tickets expected=0/group-tickets actual=0/group-tickets",
+            "group-tests expected=0/group-tests actual=0/group-tests",
             "install expected=0/ok actual=0/ok",
             "embed expected=0/api-proven actual=0/api-proven",
             "empty-selection expected=1/api-empty actual=1/api-empty",
@@ -339,19 +342,23 @@ class WorkshopTests(unittest.TestCase):
             pinned.append("//proof:requires " + pin + "\n" + edited)
         return "\n\n".join(broken), pinned
 
+    def run_go_tests(self, source, code):
+        self.source.write_text(source)
+        run = subprocess.run(["go", "test", "-count=1", "."], cwd=self.root, capture_output=True,
+                             text=True, env=dict(os.environ, GOWORK="off"))
+        self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+        return run.stdout
+
     def test_workshop(self):
         # Call both versions with the host toolchain, including the host's MaxInt.
         source = Path("examples/workshop/rules.go").read_text()
         bad, pinned = self.mutations(source)
         for code, text in ((1, bad), (0, source)):
-            self.source.write_text(text)
-            run = subprocess.run(["go", "test", "-count=1", "."], cwd=self.root, capture_output=True,
-                                 text=True, env=dict(os.environ, GOWORK="off"))
-            self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+            output = self.run_go_tests(text, code)
             if code:
                 for name, edit in self.cases.items():
                     label = "Overlap(1, 5, 3, 3)" if name == "Overlap" else name
-                    self.assertIn(f"{label} = {edit.got}, want {edit.want}", run.stdout)
+                    self.assertIn(f"{label} = {edit.got}, want {edit.want}", output)
 
         # Keep only the range promise and return zero for every input.
         weak = source.splitlines()[:3] + ["func Percent(x int) (p int) { return 0 }", ""]
@@ -376,6 +383,94 @@ class WorkshopTests(unittest.TestCase):
 
         span = next(block for block in pinned if "func CanSpan(" in block)
         self.verify("amd64", "package workshop\n\n" + span.replace("MaxInt", "2147483647"), "Proven")
+
+    def verify_booking(self, arch, source, failed=()):
+        size, ticket = self.verify(arch, source, "Violated" if failed else "Proven")
+        self.assertEqual((size["name"], ticket["name"]), ("Size", "Ticket"))
+        self.assertEqual([g["status"] for g in size["goals"]], ["Proven"] * 3)
+        expected = ["Violated" if i in failed else "Proven" for i in range(1, 6)]
+        self.assertEqual([g["status"] for g in ticket["goals"]], expected)
+        return ticket["goals"]
+
+    def test_group_booking(self):
+        example = Path("examples/workshop/seats")
+        self.source = self.root / "seats.go"
+        shutil.copy(example / "seats_test.go", self.root)
+        source = (example / "seats.go").read_text()
+        page = Path(guide.WORKSHOP).read_text()
+
+        def change(before, after):
+            self.assertEqual(source.count(before), 1)
+            self.assertIn(f"`{before}`", page)
+            self.assertIn(f"`{after}`", page)
+            return source.replace(before, after)
+
+        counted = change("for i := range tickets {", "for i := 0; i < len(tickets); i++ {")
+        for code in (source, counted):
+            self.run_go_tests(code, 0)
+            for arch in ("386", "amd64"):
+                self.verify_booking(arch, code)
+
+        # Check the general failure first. Restrict only the second run to the
+        # guide's input so we can also check the path and both source positions.
+        group = "len(q) == 1 && q[0].Kind == Group && q[0].Size == 3 && free == 3"
+        empty = "q != nil && len(q) == 0 && free == 3"
+        read = "\tn, ok := Size(q[0], free)\n"
+        guard = "\tif len(q) != 1 {"
+        self.assertIn(f"`{read.strip()}`", page)
+        cases = [
+            (change("tickets[i] = first + i", "tickets[i] = first"),
+             group, 1, (4,), ["798", "0", True],
+             "k=1: got (798, 0, true), want (799, 0, true)"),
+            (change("return 0, free - n, true", "return 0, free, true"),
+             group, 3, (2,), ["0", "3", True],
+             "k=3: got (0, 3, true), want (0, 0, true)"),
+            (source.replace(read, "").replace(guard, read + guard),
+             empty, 0, (1, 2, 3, 4, 5), None,
+             "panic: runtime error: index out of range [0] with length 0"),
+        ]
+        _, _, _, *pins = guide.workshop_snippets(booking=True)
+        self.assertEqual(len(pins), len(cases))
+        for pin, (bad, request, k, failed, result, message) in zip(pins, cases):
+            output = self.run_go_tests(bad, 1)
+            self.assertIn(message, output)
+            self.assertIn("--- FAIL: TestEmpty " if result is None else "--- FAIL: TestTicket ", output)
+            self.assertEqual(pin, f"//proof:requires {request} && k == {k}\n")
+            pinned = bad.replace("func Ticket(", pin + "func Ticket(")
+            for arch in ("386", "amd64"):
+                with self.subTest(arch=arch, pin=pin):
+                    self.verify_booking(arch, bad, failed)
+                    goals = self.verify_booking(arch, pinned, failed)
+                    for i in failed:
+                        goal = goals[i - 1]
+                        self.assertEqual(goal["pos"], {"file": "seats.go", "line": 21 + i, "byte": 1})
+                        self.assertEqual(pinned.splitlines()[20 + i], "//proof:ensures " + goal["expr"])
+                        witness, = goal["witnesses"]
+                        self.check_ticket_witness(witness, k, result)
+
+    def check_ticket_witness(self, witness, k, result):
+        elements = [] if result is None else [{"name": "0", "value": [
+            {"name": "Kind", "value": '"group"'}, {"name": "Size", "value": "3"},
+        ]}]
+        self.assertEqual(witness["inputs"], [
+            {"name": "q", "value": {"length": str(len(elements)), "elements": elements}},
+            {"name": "free", "value": "3"}, {"name": "k", "value": str(k)},
+        ])
+        if result is None:
+            self.assertEqual(witness["failure"], {
+                "kind": "indexOutOfRange", "phase": "body", "index": "0", "length": "0",
+                "pos": {"file": "seats.go", "line": 29, "byte": 17},
+            })
+            self.assertEqual(witness["branches"], [])
+            self.assertNotIn("result", witness)
+            self.assertNotIn("returnPos", witness)
+            return
+        self.assertEqual([(b["expr"], b["taken"]) for b in witness["branches"]], [
+            ("len(q) != 1", False), ("!ok", False), ("k < 0 || k >= len(tickets)", k == 3),
+        ])
+        line, column = (42, 3) if k == 3 else (44, 2)
+        self.assertEqual(witness["returnPos"], {"file": "seats.go", "line": line, "byte": column})
+        self.assertEqual(witness["result"], result)
 
 
 if __name__ == "__main__":
