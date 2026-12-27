@@ -172,11 +172,12 @@ func (e *Encoder) snapshotDomain(b *strings.Builder) {
 	}
 }
 
-// WitnessBounds is only for refining an existing SAT model. No proof
-// obligation assumes that storage fits in the target address space.
+// WitnessBounds limits individual backing arrays when looking for an
+// input. A nil length requests all bounds for the existence check. With
+// a model, refine only if a length exceeds its limit.
 func (e *Encoder) WitnessBounds(length func(string) int64) string {
 	var b strings.Builder
-	oversized := false
+	needed := length == nil
 	for _, src := range e.sources {
 		if !src.Slice {
 			continue
@@ -188,14 +189,14 @@ func (e *Encoder) WitnessBounds(length func(string) int64) string {
 		maxBytes := uint64(1)<<e.width - 1
 		limit := int64(maxBytes / uint64(size))
 		name := e.Inputs[src.Start].Name
-		oversized = oversized || length(name) > limit
+		needed = needed || length(name) > limit
 		if e.linear {
 			fmt.Fprintf(&b, "(assert (<= %s %d))\n", name, limit)
 		} else {
 			fmt.Fprintf(&b, "(assert (bvsle %s (_ bv%d %d)))\n", name, limit, e.width)
 		}
 	}
-	if !oversized {
+	if !needed {
 		return ""
 	}
 	return b.String()

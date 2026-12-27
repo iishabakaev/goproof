@@ -225,9 +225,23 @@ func checkQueries(ctx context.Context, f targets.Function, e *formula.Encoder, b
 		}
 	}
 	assume := "(assert " + e.P + ")\n"
-	a, err := result.query(ctx, solve, Query{Kind: Preconditions, Formula: base + domain + assume})
+	// Only the existence check needs an input whose slices can fit. Keep
+	// the full length domain for coverage, calls, safety and postconditions.
+	inputs := base + domain + assume
+	bounds := e.WitnessBounds(nil)
+	a, err := result.query(ctx, solve, Query{Kind: Preconditions, Formula: inputs + bounds})
 	if err != nil {
 		return result.stop(err)
+	}
+	if a.Status == solver.Unsat && bounds != "" {
+		// Only a contradiction independent of storage makes P invalid.
+		a, err = result.query(ctx, solve, Query{Kind: Preconditions, Formula: inputs})
+		if err != nil {
+			return result.stop(err)
+		}
+		if a.Status == solver.Sat {
+			return result.stop(fmt.Errorf("no feasible input for preconditions: %w", witness.ErrSliceSize))
+		}
 	}
 	switch a.Status {
 	case solver.Unsat:

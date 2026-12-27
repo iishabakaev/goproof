@@ -536,6 +536,87 @@ func F(s []int)(r int){return s[0]}`
 	}
 }
 
+func TestReadInputSize(t *testing.T) {
+	const src = `package p
+const maxInt = int(^uint(0)>>1)
+type Box struct{Items []int}
+type Request struct{Box *Box}
+//proof:requires len(s)==maxInt
+//proof:safe
+func Safe(s []int)(r int){return len(s)}
+//proof:requires len(s)==maxInt
+//proof:ensures r==len(s)
+func Post(s []int)(r int){return len(s)}
+//proof:requires p.Box!=nil && len(p.Box.Items)==maxInt
+//proof:safe
+//proof:ensures r==maxInt
+func Nested(p Request)(r int){return len(p.Box.Items)}
+//proof:requires len(s)==maxInt && len(s)==1
+//proof:safe
+func Contradiction(s []int)(r int){return len(s)}
+//proof:requires len(s)==maxInt
+//proof:safe
+//proof:ensures r==maxInt
+func Empty(s []struct{})(r int){return len(s)}
+//proof:requires len(s)==2147483647
+//proof:safe
+//proof:ensures r==len(s)
+func Max32(s []int)(r int){return len(s)}
+//proof:requires len(s)==1 || len(s)==maxInt
+//proof:safe
+//proof:ensures r==s[0]
+//proof:ensures len(s)==1
+//proof:ensures r!=s[0]
+func Either(s []int)(r int){return s[0]}
+//proof:requires len(s)==1 || len(s)==maxInt
+//proof:safe
+func Panic(s []int)(r int){if len(s)>1{return s[len(s)]};return}
+//proof:requires len(s)==1
+//proof:ensures r==s[0]
+func One(s []int)(r int){return s[0]}
+//proof:requires len(s)==1 || len(s)==maxInt
+//proof:safe
+func Call(s []int)(r int){return One(s)}
+`
+	callMatrix(t, map[string]string{"p.go": src}, func(t *testing.T, m map[string]Result) {
+		for _, name := range []string{"Safe", "Post", "Nested", "Max32"} {
+			r := m[name]
+			if name == "Max32" && r.Function.IntBits == 64 {
+				outcomes(t, r, Proven, Proven)
+				continue
+			}
+			if name == "Nested" || name == "Max32" {
+				outcomes(t, r, Unknown, Unknown)
+			} else {
+				outcomes(t, r, Unknown)
+			}
+			if !errors.Is(r.StopReason, witness.ErrSliceSize) {
+				t.Fatal(name, r.StopReason)
+			}
+		}
+		outcomes(t, m["Contradiction"], Invalid)
+		outcomes(t, m["Empty"], Proven, Proven)
+
+		// Feasibility needs just one usable length. The universal checks
+		// must still consider the other length, even when replay cannot.
+		r := m["Either"]
+		outcomes(t, r, Proven, Proven, Unknown, Violated)
+		if !errors.Is(r.Goals[2].Reason, witness.ErrSliceSize) || r.Goals[3].Witnesses[0].Inputs[0].Slice.Length != 1 {
+			t.Fatal(r.Goals)
+		}
+		outcomes(t, m["Panic"], Unknown)
+		if !errors.Is(m["Panic"].Goals[0].Reason, witness.ErrSliceSize) {
+			t.Fatal(m["Panic"].Goals[0])
+		}
+		outcomes(t, m["One"], Proven)
+		outcomes(t, m["Call"], Unknown)
+		var call *targets.CallError
+		if !errors.As(m["Call"].StopReason, &call) || !strings.Contains(call.Message, "requires len(s)==1") {
+			t.Fatal(m["Call"].StopReason)
+		}
+	})
+}
+
 func TestReadSparseAndLimits(t *testing.T) {
 	requireZ3(t)
 	for arch, bits := range map[string]int{"386": 32, "amd64": 64} {
@@ -557,14 +638,16 @@ func Huge(s []E)(r E){return s[len(s)-1]}`, max)
 			}
 		}
 		outcomes(t, Check(t.Context(), f, 0, nil), Unknown, Unknown)
-		// Length is still symbolic through MaxInt. An impossible backing
-		// store cannot serve as a concrete counterexample.
+		// With nonempty elements the same length cannot witness even
+		// the existence of an input. Both goals must stay open.
 		wide := load(t, arch, strings.Replace(src, "type E struct{}", "type E int", 1))
 		for _, solve := range []proof.Solve{nil, standalone} {
 			r := Check(t.Context(), wide, 10*time.Second, solve)
-			outcomes(t, r, Proven, Unknown)
-			if !errors.Is(r.Goals[1].Reason, witness.ErrSliceSize) || len(r.Goals[1].Witnesses) != 0 {
-				t.Fatal(r.Goals[1])
+			outcomes(t, r, Unknown, Unknown)
+			for _, g := range r.Goals {
+				if !errors.Is(g.Reason, witness.ErrSliceSize) || len(g.Witnesses) != 0 {
+					t.Fatal(g)
+				}
 			}
 		}
 	}
