@@ -32,17 +32,60 @@ func (t *stringTable) add(s string) {
 func (e *Encoder) collectStrings(ctx context.Context) error {
 	t := &e.strings
 	t.labels = make(map[string]int)
-	for node := range ast.Preorder(e.fn.Decl.Body) {
+	// Finish the shared constant alphabet before assigning representatives.
+	// A repeated call or a diamond in the graph adds no new constants.
+	seen := map[*ast.FuncDecl]bool{e.fn.Decl: true}
+	work := []*targets.Function{&e.fn}
+	for len(work) > 0 {
+		f := work[len(work)-1]
+		work = work[:len(work)-1]
+		if err := t.collect(ctx, *f); err != nil {
+			return err
+		}
+		for _, x := range f.Calls() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			g := f.Callee(x)
+			if g == nil || g.Status != targets.Ready {
+				return f.CallError(x, "missing dependency")
+			}
+			if !seen[g.Decl] {
+				seen[g.Decl] = true
+				work = append(work, g)
+			}
+		}
+	}
+	// Zero initialization is a known value in addition to the N classes
+	// introduced by inputs. Its label depends on the literals above.
+	t.add("")
+	count := len(t.values)
+	for _, leaf := range e.fn.Inputs {
+		if leaf.Kind == types.String {
+			count++
+		}
+	}
+	for i := 1; len(t.values) < count; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		t.add("s" + strconv.Itoa(i))
+	}
+	return nil
+}
+
+func (t *stringTable) collect(ctx context.Context, f targets.Function) error {
+	for node := range ast.Preorder(f.Decl.Body) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if expr, ok := node.(ast.Expr); ok {
-			if v := e.fn.Package.TypesInfo.Types[expr].Value; v != nil && v.Kind() == constant.String {
+			if v := f.Package.TypesInfo.Types[expr].Value; v != nil && v.Kind() == constant.String {
 				t.add(constant.StringVal(v))
 			}
 		}
 	}
-	for _, list := range [][]targets.Condition{e.fn.Requires, e.fn.Goals} {
+	for _, list := range [][]targets.Condition{f.Requires, f.Goals} {
 		for _, c := range list {
 			if c.Checked == nil {
 				// Diagnose missing conditions lazily in goal order.
@@ -68,21 +111,6 @@ func (e *Encoder) collectStrings(ctx context.Context) error {
 				}
 			}
 		}
-	}
-	// Zero initialization is a known value in addition to the N classes
-	// introduced by inputs. Its label depends on the literals above.
-	t.add("")
-	count := len(t.values)
-	for _, leaf := range e.fn.Inputs {
-		if leaf.Kind == types.String {
-			count++
-		}
-	}
-	for i := 1; len(t.values) < count; i++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		t.add("s" + strconv.Itoa(i))
 	}
 	return nil
 }

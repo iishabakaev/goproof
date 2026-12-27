@@ -67,6 +67,13 @@ func diagnose(pass *analysis.Pass, summary report.Summary) {
 	pos := func(p token.Position) token.Pos {
 		return files[p.Filename].AST.FileStart + token.Pos(p.Offset)
 	}
+	issuePos := func(reason error, fallback token.Pos) token.Pos {
+		var call *targets.CallError
+		if errors.As(reason, &call) {
+			return pos(call.Position)
+		}
+		return fallback
+	}
 	reportAt := func(at token.Pos, format string, args ...any) {
 		message := fmt.Sprintf(format, args...)
 		// Solver stderr may contain multiple lines. A driver expects one issue.
@@ -101,7 +108,7 @@ func diagnose(pass *analysis.Pass, summary report.Summary) {
 		}
 		// Errors include replay failures even on otherwise settled goals.
 		for _, err := range f.Errors {
-			reportAt(src.Decl.Pos(), "Error %s: %v", name, err)
+			reportAt(issuePos(err, src.Decl.Pos()), "Error %s: %v", name, err)
 		}
 		for _, g := range f.Goals {
 			switch g.Status {
@@ -114,7 +121,8 @@ func diagnose(pass *analysis.Pass, summary report.Summary) {
 					Message: violation(name, file, w),
 				})
 			case verify.Unknown:
-				reportAt(g.Directive.Pos, "%s %s ensures %s: %v", unknown(g.Reason), name, g.Directive.Expr, g.Reason)
+				at := issuePos(g.Reason, g.Directive.Pos)
+				reportAt(at, "%s %s ensures %s: %v", unknown(g.Reason), name, g.Directive.Expr, g.Reason)
 			}
 		}
 		// A deadline can interrupt a later path after the last goal was refuted.

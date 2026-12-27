@@ -13,6 +13,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/iishabakaev/goproof/internal/loader"
+	"github.com/iishabakaev/goproof/internal/subset"
 )
 
 // FromPass collects targets from the current package, retaining the driver's
@@ -177,8 +178,35 @@ func typedFunction(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 	var visit func(ast.Node) bool
 	visit = func(n ast.Node) bool {
 		switch x := n.(type) {
-		case *ast.BlockStmt, *ast.IfStmt, *ast.ReturnStmt, *ast.DeclStmt:
+		case *ast.BlockStmt, *ast.IfStmt, *ast.ReturnStmt, *ast.DeclStmt, *ast.ExprStmt:
 			return ok
+		case *ast.CallExpr:
+			id, _ := ast.Unparen(x.Fun).(*ast.Ident)
+			if id == nil {
+				return false // not a supported call
+			}
+			obj := info.Uses[id]
+			ok = ok && obj != nil && obj.Name() == id.Name
+			f, direct := obj.(*types.Func)
+			if !direct || f.Pkg() != pass.Pkg {
+				return false
+			}
+			sig, _ := f.Type().(*types.Signature)
+			if sig == nil {
+				ok = false
+				return false
+			}
+			if sig.TypeParams().Len() != 0 || sig.Variadic() || sig.Results().Len() == 0 {
+				return false
+			}
+			var result types.Type = sig.Results()
+			if sig.Results().Len() == 1 {
+				result = sig.Results().At(0).Type()
+			}
+			ok = ok && pass.Pkg.Scope().Lookup(id.Name) == f && typed(x, false) && !constant(x) &&
+				types.Identical(info.TypeOf(x), result) && types.Identical(info.TypeOf(x.Fun), sig) &&
+				subset.FitsTuple(info, x.Args, sig.Params())
+			return ok // also validate parentheses, the identifier and every argument
 		case *ast.GenDecl:
 			return ok && x.Tok == token.VAR
 		case *ast.ValueSpec:

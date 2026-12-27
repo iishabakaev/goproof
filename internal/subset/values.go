@@ -128,6 +128,7 @@ func (l *layout) add(p Place, t types.Type, depth int) string {
 // Inputs and Outputs are ordered by variable, then by direct field recursively.
 type FunctionLayout struct {
 	Inputs, Outputs []Leaf
+	Calls           []*ast.CallExpr // direct calls, including syntactically dead ones
 	budget          layout
 }
 
@@ -163,4 +164,31 @@ func Names(spec *ast.ValueSpec) []ast.Expr {
 		lhs[i] = id
 	}
 	return lhs
+}
+
+// FitsTuple checks argument and return lists at the value level. Only
+// a sole multi-valued expression may occupy more than one position.
+func FitsTuple(info *types.Info, exprs []ast.Expr, want *types.Tuple) bool {
+	if len(exprs) == 1 {
+		if got, ok := info.TypeOf(exprs[0]).(*types.Tuple); ok {
+			if got.Len() != want.Len() {
+				return false
+			}
+			for i := range got.Len() {
+				if !types.AssignableTo(got.At(i).Type(), want.At(i).Type()) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	if len(exprs) != want.Len() {
+		return false
+	}
+	for i, x := range exprs {
+		if t := info.TypeOf(x); t == nil || !types.AssignableTo(t, want.At(i).Type()) {
+			return false
+		}
+	}
+	return true
 }

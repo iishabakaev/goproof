@@ -7,6 +7,7 @@ import (
 	"math/big"
 
 	"github.com/iishabakaev/goproof/internal/subset"
+	"github.com/iishabakaev/goproof/internal/targets"
 )
 
 func zero(t types.Type) operand {
@@ -77,6 +78,11 @@ func (e evaluator) literal(lit *ast.CompositeLit) (operand, error) {
 }
 
 func (e evaluator) list(exprs []ast.Expr) ([]operand, error) {
+	if len(exprs) == 1 {
+		if call, ok := ast.Unparen(exprs[0]).(*ast.CallExpr); ok {
+			return e.call(call)
+		}
+	}
 	values := make([]operand, len(exprs))
 	for i, x := range exprs {
 		v, err := e.expr(x)
@@ -92,6 +98,9 @@ func (e evaluator) assign(lhs, rhs []ast.Expr) error {
 	values, err := e.list(rhs)
 	if err != nil {
 		return err
+	}
+	if len(rhs) > 0 && len(values) != len(lhs) {
+		return fmt.Errorf("wrong assignment arity")
 	}
 	// LHS addresses are fixed paths with no side effects in this subset.
 	for i, x := range lhs {
@@ -109,4 +118,44 @@ func (e evaluator) assign(lhs, rhs []ast.Expr) error {
 		}
 	}
 	return nil
+}
+
+// Evaluate the actuals before creating the callee's parameter storage.
+// Only its returned values cross the boundary, never its execution trace.
+func (e evaluator) call(x *ast.CallExpr) ([]operand, error) {
+	if err := e.ctx.Err(); err != nil {
+		return nil, err
+	}
+	g := e.fn.Callee(x)
+	if g == nil || g.Status != targets.Ready {
+		return nil, e.fn.CallError(x, "missing dependency")
+	}
+	if err := e.calls.Enter(*e.fn, x); err != nil {
+		return nil, err
+	}
+	defer e.calls.Leave()
+	args, err := e.list(x.Args)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != g.Signature.Params().Len() {
+		return nil, fmt.Errorf("wrong argument count")
+	}
+	child := evaluator{ctx: e.ctx, calls: e.calls, vars: make(map[subset.Place]operand)}
+	for i, arg := range args {
+		v := g.Signature.Params().At(i)
+		child.store(subset.Place{Root: v}, v.Type(), arg)
+	}
+	if _, err := child.run(*g, e.bits, true); err != nil {
+		return nil, err
+	}
+	var values []operand
+	for r := range g.Signature.Results().Variables() {
+		v, err := child.read(subset.Place{Root: r}, r.Type())
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, v)
+	}
+	return values, nil
 }

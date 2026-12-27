@@ -54,6 +54,8 @@ type Function struct {
 	Requires    []Condition // empty means all typed inputs
 	Goals       []Condition // only Ready functions may be verified
 	code        []byte      // parameters through closing brace, for Ready functions
+	calls       []*ast.CallExpr
+	callees     map[*ast.CallExpr]*Function
 }
 
 // ProofKey identifies the exact problem, independently of source positions.
@@ -61,7 +63,7 @@ type Function struct {
 // package path captures the values of constants or definitions of types.
 func (f Function) ProofKey() string {
 	const maxKey = 16 << 10
-	if f.Status != Ready || len(f.Goals) == 0 || len(f.code) == 0 || (f.IntBits != 32 && f.IntBits != 64) {
+	if f.Status != Ready || len(f.calls) != 0 || len(f.Goals) == 0 || len(f.code) == 0 || (f.IntBits != 32 && f.IntBits != 64) {
 		return ""
 	}
 	size := 1 + len(f.code)
@@ -146,6 +148,7 @@ func Collect(input loader.Result) Report {
 		if len(p.Errors) > 0 {
 			continue
 		}
+		start := len(r.Functions)
 		for _, file := range p.Files {
 			ds, problems := directive.Scan(p.FileSet, file.AST, file.Source)
 			invalid := make(map[*ast.FuncDecl][]Diagnostic)
@@ -187,6 +190,7 @@ func Collect(input loader.Result) Report {
 				r.Functions = append(r.Functions, f)
 			}
 		}
+		link(r.Functions[start:])
 	}
 	return r
 }
@@ -240,4 +244,5 @@ func (f *Function) collect(ds []directive.Directive, scope *types.Scope) {
 		return
 	}
 	f.Status = Ready
+	f.calls = layout.Calls
 }

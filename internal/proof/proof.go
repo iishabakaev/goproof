@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
 	"slices"
 	"strings"
 
@@ -19,9 +20,10 @@ import (
 type Kind string
 
 const (
-	Preconditions Kind = "preconditions"
-	Coverage      Kind = "coverage"
-	Violation     Kind = "violation"
+	Preconditions    Kind = "preconditions"
+	CallPrecondition Kind = "call precondition"
+	Coverage         Kind = "coverage"
+	Violation        Kind = "violation"
 )
 
 // Query identifies the obligation independently of its SMT-LIB encoding.
@@ -53,6 +55,7 @@ type Result struct {
 	Reason     error  // why checking stopped before completion
 	Version    string // solver metadata from the preconditions query
 	Parameters []string
+	Evidence   Evidence // empty unless every pair closed and shutdown succeeded
 }
 
 type PairStatus string
@@ -87,7 +90,56 @@ func Check(ctx context.Context, f targets.Function, solve Solve, visit func(Pair
 type walkFunc func(context.Context, targets.Function, func(paths.Path) error) error
 
 func check(ctx context.Context, f targets.Function, solve Solve, visit func(Pair), walk walkFunc) Result {
+	return Dependencies(nil).check(ctx, f, solve, visit, walk)
+}
+
+// Evidence is issued only here. Reusable proofs keep a self-contained key
+// instead of retaining a syntax tree in the analyzer cache.
+type Evidence struct {
+	key    string
+	source *targets.Function
+}
+
+func (e Evidence) matches(g *targets.Function) bool {
+	if e.key != "" {
+		return e.key == g.ProofKey()
+	}
+	f := e.source
+	return f != nil && f.Decl == g.Decl && f.Package == g.Package && f.IntBits == g.IntBits &&
+		f.Signature == g.Signature && slices.Equal(f.Requires, g.Requires) && slices.Equal(f.Goals, g.Goals)
+}
+
+// Dependencies supplies completed proofs from the current batch or the
+// reason a dependency is unavailable. A standalone check has no proofs.
+type Dependencies func(*targets.Function) (Evidence, string)
+
+func (d Dependencies) Check(ctx context.Context, f targets.Function, solve Solve, visit func(Pair)) Result {
+	return d.check(ctx, f, solve, visit, paths.Walk)
+}
+
+func (d Dependencies) check(ctx context.Context, f targets.Function, solve Solve, visit func(Pair), walk walkFunc) Result {
 	var result Result
+	seen := make(map[*targets.Function]bool)
+	for _, x := range f.Calls() {
+		if err := ctx.Err(); err != nil {
+			return result.stop(err)
+		}
+		reason := "missing proof of dependency"
+		if g := f.Callee(x); g != nil && g.Status == targets.Ready && d != nil {
+			if seen[g] {
+				continue
+			}
+			seen[g] = true
+			var ev Evidence
+			ev, reason = d(g)
+			if reason == "" && !ev.matches(g) {
+				reason = "dependency not proven"
+			}
+		}
+		if reason != "" {
+			return result.stop(f.CallError(x, reason))
+		}
+	}
 	if len(f.Goals) == 0 {
 		return result.stop(errors.New("proof: no goals"))
 	}
@@ -99,20 +151,28 @@ func check(ctx context.Context, f targets.Function, solve Solve, visit func(Pair
 	if err != nil {
 		return result.stop(err)
 	}
+	closed := true
+	emit := func(p Pair) {
+		closed = closed && p.Status == Closed
+		visit(p)
+	}
 	base := e.Header + "(assert " + e.P + ")\n"
 	if solve != nil {
-		return checkQueries(ctx, f, e, base, solve, visit, walk)
+		result = checkQueries(ctx, f, e, base, solve, emit, walk)
+	} else {
+		// Input bounds and preconditions are common to every obligation.
+		// Keep them outside push/pop, with a scope for each query.
+		err = solver.WithSession(ctx, base, func(s *solver.Session) {
+			result = checkQueries(ctx, f, e, "", func(_ context.Context, q Query) (solver.Result, error) {
+				return s.Query(q.Formula, q.Variables)
+			}, emit, walk)
+		})
 	}
-
-	// Input bounds and preconditions are common to every obligation. Keep
-	// them outside push/pop. Coverage and each path still have their own scope.
-	err = solver.WithSession(ctx, base, func(s *solver.Session) {
-		result = checkQueries(ctx, f, e, "", func(_ context.Context, q Query) (solver.Result, error) {
-			return s.Query(q.Formula, q.Variables)
-		}, visit, walk)
-	})
-	if ctx.Err() != nil {
-		return result.stop(ctx.Err())
+	if cause := ctx.Err(); cause != nil {
+		if errors.Is(result.Reason, cause) {
+			return result
+		}
+		return result.stop(cause)
 	}
 	if err != nil && result.Status != Error {
 		stage := "solver shutdown"
@@ -120,6 +180,13 @@ func check(ctx context.Context, f targets.Function, solve Solve, visit func(Pair
 			stage = "preconditions"
 		}
 		return result.stop(fmt.Errorf("%s: z3: %w", stage, err))
+	}
+	if result.Status == Complete && closed {
+		if key := f.ProofKey(); key != "" {
+			result.Evidence.key = key
+		} else {
+			result.Evidence.source = &f
+		}
 	}
 	return result
 }
@@ -139,6 +206,23 @@ func checkQueries(ctx context.Context, f targets.Function, e *formula.Encoder, b
 		return result
 	}
 
+	e.CheckCall = func(x *ast.CallExpr, r targets.Condition, predicate string) error {
+		a, err := result.query(ctx, solve, Query{Kind: CallPrecondition, Formula: base + "(assert " + predicate + ")\n"})
+		if err == nil && a.Status == solver.Unsat {
+			return nil
+		}
+		reason := fmt.Sprintf("requires %s at %s", r.Directive.Expr, r.Position)
+		if err != nil {
+			call := f.CallError(x, reason+": "+err.Error())
+			call.Cause = err
+			return call
+		}
+		reason += " not proven"
+		if a.Status == solver.Unknown {
+			reason += ": solver unknown: " + a.Reason
+		}
+		return f.CallError(x, reason)
+	}
 	exits, covered, err := encodePaths(ctx, f, e, walk)
 	if err != nil {
 		return result.stop(err)
@@ -233,7 +317,8 @@ func (e *PathLimitError) Error() string {
 func (r Result) stop(err error) Result {
 	r.Status, r.Reason = Error, err
 	var limit *PathLimitError
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.As(err, &limit) {
+	var call *targets.CallError
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.As(err, &limit) || errors.As(err, &call) && call.Cause == nil {
 		r.Status = Unknown
 	}
 	return r

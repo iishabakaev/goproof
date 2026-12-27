@@ -52,74 +52,119 @@ func (e Encoder) Path(ctx context.Context, p paths.Path) (guard, bind string, er
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
+	e.defs = &bindings{}
+	if err := e.steps(ctx, p); err != nil {
+		return "", "", err
+	}
+	guard = "true"
+	if len(e.conditions) != 0 {
+		guard = e.defs.wrap(conjunction(e.conditions))
+	}
+	bind, err = e.bindReturn(ctx, e.defs, p.Return.Results)
+	return guard, bind, err
+}
+
+func (e *Encoder) steps(ctx context.Context, p paths.Path) error {
 	e.names = maps.Clone(e.names)
 	for _, leaf := range e.fn.Outputs {
 		e.names[leaf.Place] = e.zero(leaf.Kind)
 	}
-	var defs bindings
-	var conditions []string
-	guard = "true"
+	e.conditions = nil
 	for _, step := range p.Steps {
 		if err := ctx.Err(); err != nil {
-			return "", "", err
+			return err
 		}
 		switch s := step.(type) {
 		case *ast.DeclStmt:
 			for _, spec := range s.Decl.(*ast.GenDecl).Specs {
 				vs := spec.(*ast.ValueSpec)
-				if err := e.assign(ctx, &defs, subset.Names(vs), vs.Values); err != nil {
-					return "", "", err
+				if err := e.assign(ctx, subset.Names(vs), vs.Values); err != nil {
+					return err
 				}
 			}
 		case *ast.AssignStmt:
-			if err := e.assign(ctx, &defs, s.Lhs, s.Rhs); err != nil {
-				return "", "", err
+			if err := e.assign(ctx, s.Lhs, s.Rhs); err != nil {
+				return err
 			}
 		case *ast.IfStmt:
-			i := len(conditions)
+			i := len(e.conditions)
 			if i >= len(p.Branches) || p.Branches[i].Cond != s.Cond {
-				return "", "", fmt.Errorf("inconsistent path branch")
+				return fmt.Errorf("inconsistent path branch")
 			}
 			test, err := e.Branch(ctx, s.Cond, p.Branches[i].Taken)
 			if err != nil {
-				return "", "", err
+				return err
 			}
-			conditions = append(conditions, test)
-			if len(conditions) == len(p.Branches) {
-				guard = defs.wrap(conjunction(conditions))
+			e.conditions = append(e.conditions, test)
+		case *ast.ExprStmt:
+			if _, err := e.call(ctx, ast.Unparen(s.X).(*ast.CallExpr)); err != nil {
+				return err
 			}
 		case *ast.EmptyStmt:
 		default:
-			return "", "", fmt.Errorf("unexpected path step %T", step)
+			return fmt.Errorf("unexpected path step %T", step)
 		}
 	}
-	if len(conditions) != len(p.Branches) || p.Return == nil {
-		return "", "", fmt.Errorf("incomplete path")
+	if len(e.conditions) != len(p.Branches) || p.Return == nil {
+		return fmt.Errorf("incomplete path")
 	}
-	bind, err = e.bindReturn(ctx, &defs, p.Return.Results)
-	return guard, bind, err
+	return nil
 }
 
-func (e *Encoder) bindReturn(ctx context.Context, defs *bindings, exprs []ast.Expr) (string, error) {
+// list preserves Go value boundaries even for a tuple containing an empty
+// structure. A sole multi-valued call is evaluated once, before any writes.
+func (e *Encoder) list(ctx context.Context, exprs []ast.Expr) ([][]term, error) {
+	if len(exprs) == 1 {
+		if _, ok := e.fn.Package.TypesInfo.TypeOf(exprs[0]).(*types.Tuple); ok {
+			call, ok := ast.Unparen(exprs[0]).(*ast.CallExpr)
+			if !ok {
+				return nil, fmt.Errorf("expected tuple call")
+			}
+			return e.call(ctx, call)
+		}
+	}
+	values := make([][]term, len(exprs))
+	for i, x := range exprs {
+		v, err := e.value(ctx, x)
+		if err != nil {
+			return nil, err
+		}
+		values[i] = v
+	}
+	return values, nil
+}
+
+func (e *Encoder) results(ctx context.Context, exprs []ast.Expr) ([]term, error) {
 	var values []term
 	if len(exprs) == 0 {
 		for _, leaf := range e.fn.Outputs {
 			values = append(values, e.names[leaf.Place])
 		}
 	} else {
-		if len(exprs) != e.fn.Signature.Results().Len() {
-			return "", fmt.Errorf("wrong return arity")
+		if !subset.FitsTuple(e.fn.Package.TypesInfo, exprs, e.fn.Signature.Results()) {
+			return nil, fmt.Errorf("wrong return types")
 		}
-		for i, x := range exprs {
-			if subset.Kind(e.fn.Package.TypesInfo.TypeOf(x)) != subset.Kind(e.fn.Signature.Results().At(i).Type()) {
-				return "", fmt.Errorf("wrong return type")
-			}
-			terms, err := e.value(ctx, x)
-			if err != nil {
-				return "", err
-			}
-			values = append(values, terms...)
+		parts, err := e.list(ctx, exprs)
+		if err != nil {
+			return nil, err
 		}
+		if len(parts) != e.fn.Signature.Results().Len() {
+			return nil, fmt.Errorf("wrong return arity")
+		}
+		for _, part := range parts {
+			values = append(values, part...)
+		}
+	}
+	if len(values) != len(e.fn.Outputs) {
+		return nil, fmt.Errorf("wrong result leaf count")
+	}
+	return values, ctx.Err()
+}
+
+func (e *Encoder) bindReturn(ctx context.Context, defs *bindings, exprs []ast.Expr) (string, error) {
+	values, err := e.results(ctx, exprs)
+	if err != nil {
+		return "", err
 	}
 	if len(values) != len(e.Outputs) {
 		return "", fmt.Errorf("wrong result leaf count")
@@ -141,15 +186,14 @@ func (e *Encoder) bindReturn(ctx context.Context, defs *bindings, exprs []ast.Ex
 
 // All RHS terms refer to the same old environment. Commit leaves in
 // destination order so a later overlapping write wins.
-func (e *Encoder) assign(ctx context.Context, defs *bindings, lhs, rhs []ast.Expr) error {
+func (e *Encoder) assign(ctx context.Context, lhs, rhs []ast.Expr) error {
 	info := e.fn.Package.TypesInfo
-	values := make([][]term, len(lhs))
-	for i, x := range rhs {
-		v, err := e.value(ctx, x)
-		if err != nil {
-			return err
-		}
-		values[i] = v
+	values, err := e.list(ctx, rhs)
+	if err != nil {
+		return err
+	}
+	if len(rhs) != 0 && len(values) != len(lhs) {
+		return fmt.Errorf("wrong assignment arity")
 	}
 	for i, x := range lhs {
 		p, t := subset.Destination(x, info)
@@ -170,7 +214,7 @@ func (e *Encoder) assign(ctx context.Context, defs *bindings, lhs, rhs []ast.Exp
 			if len(rhs) == 0 {
 				e.names[leaf.Place] = e.zero(leaf.Kind)
 			} else {
-				e.names[leaf.Place] = defs.define(values[i][j])
+				e.names[leaf.Place] = e.defs.define(values[i][j])
 			}
 		}
 	}
@@ -200,28 +244,41 @@ func (e *Encoder) value(ctx context.Context, x ast.Expr) ([]term, error) {
 	}
 	info := e.fn.Package.TypesInfo
 	t := info.TypeOf(x)
+	if t == nil {
+		return nil, fmt.Errorf("untyped value")
+	}
 	if subset.Kind(t) != types.Invalid {
 		v, err := e.expr(ctx, x, nil)
 		return []term{v}, err
 	}
 	x = ast.Unparen(x)
 	var values []term
+	if call, ok := x.(*ast.CallExpr); ok {
+		v, err := e.call(ctx, call)
+		if err != nil {
+			return nil, err
+		}
+		if len(v) != 1 {
+			return nil, fmt.Errorf("expected one structure")
+		}
+		return v[0], nil
+	}
 	if lit, ok := x.(*ast.CompositeLit); ok {
 		fields := t.Underlying().(*types.Struct)
-		byName := make(map[string]ast.Expr, len(lit.Elts))
+		byName := make(map[string][]term, len(lit.Elts))
 		for i, elem := range lit.Elts {
+			name := fields.Field(i).Name()
 			if kv, ok := elem.(*ast.KeyValueExpr); ok {
-				byName[kv.Key.(*ast.Ident).Name] = kv.Value
-			} else {
-				byName[fields.Field(i).Name()] = elem
+				name, elem = kv.Key.(*ast.Ident).Name, kv.Value
 			}
+			v, err := e.value(ctx, elem)
+			if err != nil {
+				return nil, err
+			}
+			byName[name] = v
 		}
 		for f := range fields.Fields() {
-			if src := byName[f.Name()]; src != nil {
-				vs, err := e.value(ctx, src)
-				if err != nil {
-					return nil, err
-				}
+			if vs, ok := byName[f.Name()]; ok {
 				values = append(values, vs...)
 			} else {
 				leaves, err := subset.Leaves(subset.Place{}, f.Type())

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/token"
 	"go/types"
@@ -161,6 +162,14 @@ func diagnostic(d targets.Diagnostic) JSONDiagnostic {
 	return JSONDiagnostic{Message: d.Message, Pos: new(position(d.Position))}
 }
 
+func reasonDiagnostic(err error, pos JSONPosition) JSONDiagnostic {
+	var call *targets.CallError
+	if errors.As(err, &call) {
+		pos = position(call.Position)
+	}
+	return JSONDiagnostic{Message: err.Error(), Pos: &pos}
+}
+
 func sortDiagnostics(ds []JSONDiagnostic) {
 	slices.SortFunc(ds, func(a, b JSONDiagnostic) int {
 		key := func(d JSONDiagnostic) entry {
@@ -229,10 +238,10 @@ func jsonFunction(f Function, bits int) (JSONFunction, error) {
 		fn.Diagnostics = append(fn.Diagnostics, diagnostic(issue))
 	}
 	for _, err := range f.Errors {
-		fn.Diagnostics = append(fn.Diagnostics, JSONDiagnostic{Message: err.Error(), Pos: &fn.Pos})
+		fn.Diagnostics = append(fn.Diagnostics, reasonDiagnostic(err, fn.Pos))
 	}
 	if f.StopReason != nil {
-		fn.Diagnostics = append(fn.Diagnostics, JSONDiagnostic{Message: f.StopReason.Error(), Pos: &fn.Pos})
+		fn.Diagnostics = append(fn.Diagnostics, reasonDiagnostic(f.StopReason, fn.Pos))
 	}
 	for _, r := range src.Requires {
 		fn.Requires = append(fn.Requires, condition(r))
@@ -251,7 +260,7 @@ func jsonFunction(f Function, bits int) (JSONFunction, error) {
 				g.Status = status
 			}
 			if result.Reason != nil {
-				g.Diagnostics = append(g.Diagnostics, JSONDiagnostic{Message: result.Reason.Error(), Pos: &g.Pos})
+				g.Diagnostics = append(g.Diagnostics, reasonDiagnostic(result.Reason, g.Pos))
 			}
 			for _, issue := range result.Issues {
 				g.Diagnostics = append(g.Diagnostics, JSONDiagnostic{Message: issue.Reason.Error(), Pos: new(position(issue.ReturnPos)), PathIndex: new(issue.PathIndex), Status: Status(issue.Status)})

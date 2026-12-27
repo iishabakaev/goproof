@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iishabakaev/goproof/internal/proof"
 	"github.com/iishabakaev/goproof/internal/solver"
 	"github.com/iishabakaev/goproof/internal/targets"
 )
@@ -59,19 +60,25 @@ func (c *Cache) current(ctx context.Context, budget time.Duration) *proofs {
 	return c.proofs
 }
 
-// Only retain solver metadata for a fully proven result. The next pass
+// Only retain solver metadata and key-based evidence. The next pass
 // supplies fresh syntax and positions.
 type cachedProof struct {
 	version    string
 	parameters []string
+	evidence   proof.Evidence
 }
 
 func (r Result) fullyProven() bool {
-	if r.StopReason != nil || len(r.Errors) != 0 || r.Version == "" || len(r.Goals) == 0 || len(r.Goals) != len(r.Function.Goals) {
+	return r.Version != "" && r.allProven()
+}
+
+// An injected solver can omit version metadata, but never a goal.
+func (r Result) allProven() bool {
+	if r.StopReason != nil || len(r.Errors) != 0 || len(r.Goals) == 0 || len(r.Goals) != len(r.Function.Goals) {
 		return false
 	}
-	for _, g := range r.Goals {
-		if g.Status != Proven || g.Reason != nil || len(g.Issues) > 0 || len(g.Witnesses) > 0 {
+	for i, g := range r.Goals {
+		if g.Condition != r.Function.Goals[i] || g.Status != Proven || g.Reason != nil || len(g.Issues) > 0 || len(g.Witnesses) > 0 {
 			return false
 		}
 	}
@@ -79,7 +86,8 @@ func (r Result) fullyProven() bool {
 }
 
 func (p cachedProof) result(f targets.Function, budget time.Duration) Result {
-	r := Result{Function: f, Budget: budget, Version: p.version, Parameters: slices.Clone(p.parameters), Goals: make([]Goal, len(f.Goals))}
+	r := Result{Function: f, Budget: budget, Version: p.version, Parameters: slices.Clone(p.parameters),
+		Goals: make([]Goal, len(f.Goals)), evidence: p.evidence}
 	for i, condition := range f.Goals {
 		r.Goals[i] = Goal{Condition: condition, Status: Proven}
 	}
@@ -122,5 +130,5 @@ func (p *proofs) remember(key string, r Result) {
 	} else {
 		p.order = append(p.order, key)
 	}
-	p.entries[key] = cachedProof{r.Version, slices.Clone(r.Parameters)}
+	p.entries[key] = cachedProof{r.Version, slices.Clone(r.Parameters), r.evidence}
 }

@@ -44,6 +44,9 @@ type Encoder struct {
 	Inputs  []Symbol // scalar leaves in fn.Inputs order
 	Outputs []Symbol // scalar leaves in fn.Outputs order
 	P       string   // conjunction of requires
+	// CheckCall receives a closed counterexample predicate over the root
+	// inputs before the call's body is expanded. Only nil discharges it.
+	CheckCall func(*ast.CallExpr, targets.Condition, string) error
 
 	fn            targets.Function
 	width         int
@@ -51,6 +54,10 @@ type Encoder struct {
 	strings       stringTable
 	linear        bool
 	half, modulus string
+	expansion     *expansion
+	defs          *bindings // fresh per root path, shared across its call frames
+	conditions    []string  // branch prefix and short-circuit guards
+	inlined       bool
 }
 
 // New retains the QF_BV encoding for standalone solver queries.
@@ -74,7 +81,7 @@ func newEncoder(ctx context.Context, fn targets.Function, width int, linear bool
 	if fn.Status != targets.Ready {
 		return nil, fmt.Errorf("function is not ready")
 	}
-	e := &Encoder{fn: fn, width: width, names: make(map[subset.Place]term), linear: linear}
+	e := &Encoder{fn: fn, width: width, names: make(map[subset.Place]term), linear: linear, expansion: &expansion{}}
 	if err := e.collectStrings(ctx); err != nil {
 		return nil, err
 	}
@@ -259,6 +266,15 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 		}
 	}
 	switch n := x.(type) {
+	case *ast.CallExpr:
+		values, err := e.call(ctx, n)
+		if err != nil {
+			return term{}, err
+		}
+		if len(values) != 1 || len(values[0]) != 1 {
+			return term{}, fmt.Errorf("non-scalar call")
+		}
+		return values[0][0], nil
 	case *ast.Ident, *ast.SelectorExpr:
 		place, obj := subset.Resolve(n, uses)
 		if s, ok := e.names[place]; ok {
@@ -324,7 +340,16 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 		if err != nil {
 			return term{}, err
 		}
+		prefix := e.conditions
+		if c == nil && !e.inlined && (n.Op == token.LAND || n.Op == token.LOR) {
+			guard := a.text
+			if n.Op == token.LOR {
+				guard = "(not " + guard + ")"
+			}
+			e.conditions = append(e.conditions, guard)
+		}
 		b, err := e.expr(ctx, n.Y, c)
+		e.conditions = prefix
 		if err != nil {
 			return term{}, err
 		}

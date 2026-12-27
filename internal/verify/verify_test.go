@@ -3,6 +3,7 @@ package verify
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,18 +50,29 @@ func TestProofCacheBound(t *testing.T) {
 
 func load(t *testing.T, arch, src string) targets.Function {
 	t.Helper()
+	r := loadPackage(t, arch, map[string]string{"f.go": src})
+	if len(r.Functions) != 1 || r.Functions[0].Status != targets.Ready {
+		t.Fatalf("expected one ready function: %+v", r)
+	}
+	return r.Functions[0]
+}
+
+func loadPackage(t *testing.T, arch string, files map[string]string) targets.Report {
+	t.Helper()
 	dir := t.TempDir()
-	for name, data := range map[string]string{"go.mod": "module example.org\ngo 1.26.0\n", "f.go": src} {
+	files = maps.Clone(files)
+	files["go.mod"] = "module example.org\ngo 1.26.0\n"
+	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	cfg := loader.Config{Dir: dir, Env: append(os.Environ(), "GOFLAGS=", "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0", "GOWORK=off")}
 	r := targets.Collect(loader.Load(t.Context(), cfg, "."))
-	if r.Incomplete() || len(r.Functions) != 1 || r.Functions[0].Status != targets.Ready {
-		t.Fatalf("expected one ready function: %+v", r)
+	if r.Incomplete() {
+		t.Fatalf("incomplete: %+v", r)
 	}
-	return r.Functions[0]
+	return r
 }
 
 func outcomes(t *testing.T, r Result, want ...Status) {

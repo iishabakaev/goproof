@@ -48,7 +48,7 @@ type Branch struct {
 // Execution records the statements reached by interpreting the AST,
 // independently of the paths enumerated for symbolic execution.
 type Execution struct {
-	Steps    []ast.Stmt // declarations, assignments and branch tests, before Return
+	Steps    []ast.Stmt // declarations, assignments, discarded calls and branch tests
 	Requires []bool
 	Path     []Branch
 	Return   *ast.ReturnStmt
@@ -76,7 +76,7 @@ func evaluate(ctx context.Context, f targets.Function, inputs []Value, bits int)
 	if len(inputs) != len(f.Inputs) {
 		return Execution{}, fmt.Errorf("got %d input leaves, want %d", len(inputs), len(f.Inputs))
 	}
-	e := evaluator{ctx: ctx, vars: make(map[subset.Place]operand)}
+	e := evaluator{ctx: ctx, vars: make(map[subset.Place]operand), calls: &targets.CallBudget{}}
 	for i, v := range inputs {
 		if err := ctx.Err(); err != nil {
 			return Execution{}, err
@@ -93,11 +93,22 @@ func evaluate(ctx context.Context, f targets.Function, inputs []Value, bits int)
 			return Execution{}, fmt.Errorf("invalid input for %s%s (%d-bit int): %+v", leaf.Place.Root.Name(), leaf.Place.Path, bits, v)
 		}
 	}
+	return e.run(f, bits, false)
+}
+
+func (e evaluator) run(f targets.Function, bits int, nested bool) (Execution, error) {
 	var out Execution
 	var err error
 	out.Requires, err = e.conditions(f.Requires)
 	if err != nil {
 		return Execution{}, err
+	}
+	if nested {
+		for i, ok := range out.Requires {
+			if !ok {
+				return Execution{}, fmt.Errorf("false requires at %v", f.Requires[i].Position)
+			}
+		}
 	}
 	body := e
 	// Operands are immutable. Replacing a leaf must not change the
@@ -107,6 +118,7 @@ func evaluate(ctx context.Context, f targets.Function, inputs []Value, bits int)
 		body.store(subset.Place{Root: v}, v.Type(), zero(v.Type()))
 	}
 	body.bits = bits
+	body.fn = &f
 	body.info = f.Package.TypesInfo
 	body.uses = body.info.Uses
 	if err := body.exec(f.Decl.Body, &out); err != nil {
@@ -147,18 +159,27 @@ func evaluate(ctx context.Context, f targets.Function, inputs []Value, bits int)
 	if err != nil {
 		return Execution{}, err
 	}
-	if err := ctx.Err(); err != nil {
+	if nested {
+		for i, ok := range out.Ensures {
+			if !ok {
+				return Execution{}, fmt.Errorf("false ensures at %v", f.Goals[i].Position)
+			}
+		}
+	}
+	if err := e.ctx.Err(); err != nil {
 		return Execution{}, err
 	}
 	return out, nil
 }
 
 type evaluator struct {
-	ctx  context.Context
-	vars map[subset.Place]operand
-	uses map[*ast.Ident]types.Object
-	info *types.Info // body only
-	bits int         // zero for exact contract arithmetic
+	ctx   context.Context
+	fn    *targets.Function
+	calls *targets.CallBudget
+	vars  map[subset.Place]operand
+	uses  map[*ast.Ident]types.Object
+	info  *types.Info // body only
+	bits  int         // zero for exact contract arithmetic
 }
 
 func (e evaluator) conditions(cs []targets.Condition) ([]bool, error) {
@@ -200,6 +221,10 @@ func (e evaluator) exec(stmt ast.Stmt, out *Execution) error {
 	case *ast.AssignStmt:
 		out.Steps = append(out.Steps, s)
 		return e.assign(s.Lhs, s.Rhs)
+	case *ast.ExprStmt:
+		out.Steps = append(out.Steps, s)
+		_, err := e.call(ast.Unparen(s.X).(*ast.CallExpr))
+		return err
 	case *ast.IfStmt:
 		if s.Init != nil {
 			if err := e.exec(s.Init, out); err != nil {
@@ -278,6 +303,15 @@ func (e evaluator) expr(expr ast.Expr) (operand, error) {
 		}
 	}
 	switch x := expr.(type) {
+	case *ast.CallExpr:
+		values, err := e.call(x)
+		if err != nil {
+			return operand{}, err
+		}
+		if len(values) != 1 {
+			return operand{}, fmt.Errorf("expected a single result")
+		}
+		return values[0], nil
 	case *ast.Ident, *ast.SelectorExpr:
 		place, obj := subset.Resolve(x, e.uses)
 		if v, ok := e.vars[place]; ok {

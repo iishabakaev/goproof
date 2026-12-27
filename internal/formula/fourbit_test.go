@@ -14,6 +14,7 @@ import (
 
 	"github.com/iishabakaev/goproof/internal/paths"
 	"github.com/iishabakaev/goproof/internal/solver"
+	"github.com/iishabakaev/goproof/internal/targets"
 	"github.com/iishabakaev/goproof/internal/testdata/fourbit"
 )
 
@@ -150,11 +151,6 @@ func checkRows(t *testing.T, e *Encoder, rows []fourbit.Row) {
 // Check every guard and every result leaf against an independent four-bit
 // truth table. Both symbolic paths are total, even for inputs off that path.
 func TestFourBitState(t *testing.T) {
-	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
-		t.Skip("requires real Z3")
-	} else if err != nil {
-		t.Fatal(err)
-	}
 	f := target(t, 32, `type T struct{N int; Sign bool}
 //proof:ensures r.N == x+1 && old == x
 func F(x int)(r T,old int){
@@ -163,6 +159,37 @@ func F(x int)(r T,old int){
  old,r.N=prev,x
  return
 }`)
+	checkFourBitState(t, f)
+}
+
+func TestFourBitCalls(t *testing.T) {
+	f := target(t, 32, `type T struct{N int; Sign bool}
+//proof:ensures r.N == x+1 && old == x
+func F(x int)(r T,old int){
+ x,prev:=next(x)
+ if y:=twice(x); negative(y) {r.Sign=true; x=y}
+ old,r.N=prev,identity(x)
+ return
+}
+//proof:ensures true
+func next(x int)(a,b int){ if x==0 {return 1,0}; b=x; a=x+1; return }
+//proof:ensures true
+func twice(x int)(r int){ if negative(x) {return x+x}; return x - -x }
+//proof:ensures true
+func negative(y int)(b bool){ if y>=0 {return};return true }
+//proof:ensures true
+func identity(n int)(x int){return n}
+`)
+	checkFourBitState(t, f)
+}
+
+func checkFourBitState(t *testing.T, f targets.Function) {
+	t.Helper()
+	if _, err := exec.LookPath("z3"); errors.Is(err, exec.ErrNotFound) {
+		t.Skip("requires real Z3")
+	} else if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	for _, linear := range []bool{false, true} {

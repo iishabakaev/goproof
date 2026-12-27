@@ -8,7 +8,9 @@
 // string and defined types with those underlying types. Supported structures
 // are copied by value. Contracts refer to parameters at entry and to the
 // named results at return, even after assignments in the body. String
-// equality is byte-for-byte. The verifier does not check callers' preconditions.
+// equality is byte-for-byte. In checked bodies, direct calls to proven pure
+// functions in the same package must satisfy the callee's preconditions.
+// Calls from unchecked code are outside the proof.
 //
 // Use [report.Document.Proven] to require at least one goal and a complete
 // proof. Use [NewAnalyzer] for diagnostics in a go/analysis driver.

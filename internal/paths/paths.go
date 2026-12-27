@@ -66,7 +66,7 @@ func (w walker) walk(list []ast.Stmt, rest *continuation, steps []ast.Stmt, bran
 				return err
 			}
 			return w.ctx.Err()
-		case *ast.AssignStmt, *ast.DeclStmt:
+		case *ast.AssignStmt, *ast.DeclStmt, *ast.ExprStmt:
 			steps = append(steps, s)
 		case *ast.EmptyStmt:
 		case *ast.BlockStmt:

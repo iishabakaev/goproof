@@ -82,7 +82,7 @@ func Signature(fn *ast.FuncDecl, info *types.Info, fset *token.FileSet) (*Functi
 
 // Body checks all syntax, including unreachable code and folded operands.
 // Call after Signature with Uses, Types and Selections from the same tree.
-func (l FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.FileSet) *Unknown {
+func (l *FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.FileSet) *Unknown {
 	reject := func(pos token.Pos, reason string) *Unknown {
 		return &Unknown{fset.PositionFor(pos, false), reason}
 	}
@@ -240,9 +240,30 @@ func (l FunctionLayout) Body(fn *ast.FuncDecl, info *types.Info, fset *token.Fil
 				issue = reject(n.OpPos, "недопустимый бинарный оператор "+n.Op.String())
 			}
 		case *ast.ExprStmt:
-			issue = reject(n.Pos(), "отдельные вызовы и выражения не поддерживаются")
+			if _, ok := ast.Unparen(n.X).(*ast.CallExpr); !ok {
+				issue = reject(n.Pos(), "нужен прямой вызов функции")
+			}
 		case *ast.CallExpr:
-			issue = reject(n.Pos(), "вызовы и преобразования не поддерживаются")
+			id, _ := ast.Unparen(n.Fun).(*ast.Ident)
+			callee, _ := info.Uses[id].(*types.Func)
+			if callee == nil || callee.Pkg() != info.Defs[fn.Name].Pkg() || n.Ellipsis.IsValid() {
+				issue = reject(n.Pos(), "вызовы и преобразования не поддерживаются")
+				return false
+			}
+			sig := callee.Type().(*types.Signature)
+			if sig.Recv() != nil || sig.TypeParams().Len() != 0 || sig.Variadic() || sig.Results().Len() == 0 || sig.Results().At(0).Name() == "" {
+				issue = reject(n.Pos(), "вызовы и преобразования не поддерживаются")
+				return false
+			}
+			if callee == info.Defs[fn.Name] {
+				issue = reject(n.Pos(), "рекурсивный вызов "+id.Name)
+				return false
+			}
+			l.Calls = append(l.Calls, n)
+			for _, arg := range n.Args {
+				ast.Inspect(arg, visit)
+			}
+			return false
 		case *ast.ForStmt, *ast.RangeStmt:
 			issue = reject(n.Pos(), "циклы не поддерживаются")
 		case *ast.DeferStmt:
