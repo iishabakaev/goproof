@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -66,7 +67,7 @@ func TestAllocate(t *testing.T) {
 			w.ConditionPos.Filename != f.Package.Files[0].Name || w.ReturnPos.Filename != w.ConditionPos.Filename ||
 			w.ConditionPos.Line != 8 || w.ConditionPos.Column != 1 || w.ReturnPos.Line != 14 || w.ReturnPos.Column != 3 ||
 			w.Path.Return != c.Path.Return || !slices.Equal(w.Path.Branches, c.Path.Branches) || w.Result != n(13) ||
-			!slices.Equal(w.Inputs, []Input{{"used", n(8)}, {"limit", n(10)}, {"amount", n(5)}}) {
+			!reflect.DeepEqual(w.Inputs, []Input{{Name: "used", Value: n(8)}, {Name: "limit", Value: n(10)}, {Name: "amount", Value: n(5)}}) {
 			t.Fatalf("%+v", w)
 		}
 	}

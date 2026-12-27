@@ -79,6 +79,12 @@ func checkShape(dec *json.Decoder, t reflect.Type, key string) error {
 			}
 		}
 		for name := range fields {
+			if name == "externalConstants" {
+				if seen[name] {
+					return fmt.Errorf("cannot compare directives with external constants")
+				}
+				continue
+			}
 			if !seen[name] && name != "receiver" {
 				return fmt.Errorf("missing key %q", name)
 			}

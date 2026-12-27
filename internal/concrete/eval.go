@@ -9,19 +9,35 @@ import (
 	"go/token"
 	"go/types"
 	"math/big"
+	"strconv"
 
+	"github.com/iishabakaev/goproof/internal/subset"
 	"github.com/iishabakaev/goproof/internal/targets"
 )
 
-// Value represents a signed Go int or a bool. The zero value is invalid.
+// Value represents a signed Go int, a bool or a byte string. The zero value is invalid.
 type Value struct {
-	Kind types.BasicKind
-	Int  int64
-	Bool bool
+	Kind  types.BasicKind
+	Int   int64
+	Bool  bool
+	Bytes string
 }
 
+func String(s string) Value { return Value{Kind: types.String, Bytes: s} }
 func Integer(n int64) Value { return Value{Kind: types.Int, Int: n} }
 func Boolean(b bool) Value  { return Value{Kind: types.Bool, Bool: b} }
+
+// Text preserves arbitrary bytes, including malformed UTF-8, as Go literals.
+func (v Value) Text() string {
+	switch v.Kind {
+	case types.String:
+		return strconv.Quote(v.Bytes)
+	case types.Bool:
+		return strconv.FormatBool(v.Bool)
+	default:
+		return strconv.FormatInt(v.Int, 10)
+	}
+}
 
 type Branch struct {
 	If    *ast.IfStmt
@@ -36,7 +52,7 @@ type Execution struct {
 	Ensures  []bool
 }
 
-// Evaluate takes inputs in signature order. Conditions follow Requires and Goals
+// Evaluate takes scalar leaves in f.Inputs order. Conditions follow Requires and Goals
 // respectively. A false precondition is recorded and does not stop evaluation.
 func Evaluate(ctx context.Context, f targets.Function, inputs []Value) (Execution, error) {
 	if f.IntBits != 32 && f.IntBits != 64 {
@@ -53,23 +69,24 @@ func evaluate(ctx context.Context, f targets.Function, inputs []Value, bits int)
 	if f.Status != targets.Ready {
 		return Execution{}, fmt.Errorf("target is not ready: %s", f.Status)
 	}
-	params := f.Signature.Params()
-	if len(inputs) != params.Len() {
-		return Execution{}, fmt.Errorf("got %d inputs, want %d", len(inputs), params.Len())
+	if len(inputs) != len(f.Inputs) {
+		return Execution{}, fmt.Errorf("got %d input leaves, want %d", len(inputs), len(f.Inputs))
 	}
-	e := evaluator{ctx: ctx, vars: make(map[types.Object]operand)}
+	e := evaluator{ctx: ctx, vars: make(map[subset.Place]operand)}
 	for i, v := range inputs {
 		if err := ctx.Err(); err != nil {
 			return Execution{}, err
 		}
-		p := params.At(i)
+		leaf := f.Inputs[i]
 		switch {
-		case p.Type() == types.Typ[types.Int] && v == Integer(v.Int) && signed(v.Int, bits) == v.Int:
-			e.vars[p] = operand{n: big.NewInt(v.Int)}
-		case p.Type() == types.Typ[types.Bool] && v == Boolean(v.Bool):
-			e.vars[p] = operand{b: v.Bool}
+		case leaf.Kind == types.Int && v == Integer(v.Int) && signed(v.Int, bits) == v.Int:
+			e.vars[leaf.Place] = operand{kind: types.Int, n: big.NewInt(v.Int)}
+		case leaf.Kind == types.Bool && v == Boolean(v.Bool):
+			e.vars[leaf.Place] = boolean(v.Bool)
+		case leaf.Kind == types.String && v == String(v.Bytes):
+			e.vars[leaf.Place] = operand{kind: types.String, s: v.Bytes}
 		default:
-			return Execution{}, fmt.Errorf("invalid input for %s (%d-bit int): %+v", p, bits, v)
+			return Execution{}, fmt.Errorf("invalid input for %s%s (%d-bit int): %+v", leaf.Place.Root.Name(), leaf.Place.Path, bits, v)
 		}
 	}
 	var out Execution
@@ -92,11 +109,18 @@ func evaluate(ctx context.Context, f targets.Function, inputs []Value, bits int)
 	if err != nil {
 		return Execution{}, err
 	}
-	e.vars[f.Signature.Results().At(0)] = result
-	if result.n != nil {
+	r := f.Signature.Results().At(0)
+	if result.kind != subset.Kind(r.Type()) {
+		return Execution{}, fmt.Errorf("wrong result kind")
+	}
+	e.vars[subset.Place{Root: r}] = result
+	switch result.kind {
+	case types.Int:
 		out.Result = Integer(result.n.Int64())
-	} else {
+	case types.Bool:
 		out.Result = Boolean(result.b)
+	case types.String:
+		out.Result = String(result.s)
 	}
 	out.Ensures, err = e.conditions(f.Goals)
 	if err != nil {
@@ -110,7 +134,7 @@ func evaluate(ctx context.Context, f targets.Function, inputs []Value, bits int)
 
 type evaluator struct {
 	ctx  context.Context
-	vars map[types.Object]operand
+	vars map[subset.Place]operand
 	uses map[*ast.Ident]types.Object
 	info *types.Info // body only
 	bits int         // zero for exact contract arithmetic
@@ -163,10 +187,30 @@ func (e evaluator) exec(stmt ast.Stmt, out *Execution) error {
 	return nil
 }
 
-// An operand is immutable. A nil n denotes a boolean.
+// An operand is immutable. Contract integers need not fit a machine word.
 type operand struct {
-	n *big.Int
-	b bool
+	kind types.BasicKind
+	n    *big.Int
+	b    bool
+	s    string
+}
+
+func boolean(b bool) operand { return operand{kind: types.Bool, b: b} }
+
+func (e evaluator) constant(c constant.Value) (operand, error) {
+	switch c.Kind() {
+	case constant.Bool:
+		return boolean(constant.BoolVal(c)), nil
+	case constant.String:
+		return operand{kind: types.String, s: constant.StringVal(c)}, nil
+	case constant.Int:
+		n, ok := new(big.Int).SetString(c.ExactString(), 10)
+		if !ok || e.bits != 0 && (!n.IsInt64() || signed(n.Int64(), e.bits) != n.Int64()) {
+			return operand{}, fmt.Errorf("constant %s outside int%d", c, e.bits)
+		}
+		return operand{kind: types.Int, n: n}, nil
+	}
+	return operand{}, fmt.Errorf("unsupported constant")
 }
 
 func signed(n int64, bits int) int64 {
@@ -180,7 +224,7 @@ func (e evaluator) integer(n *big.Int) operand {
 		n.And(n, new(big.Int).SetUint64(^uint64(0)))
 		n.SetInt64(signed(int64(n.Uint64()), e.bits))
 	}
-	return operand{n: n}
+	return operand{kind: types.Int, n: n}
 }
 
 func (e evaluator) expr(expr ast.Expr) (operand, error) {
@@ -190,30 +234,27 @@ func (e evaluator) expr(expr ast.Expr) (operand, error) {
 	if e.info != nil {
 		// Fold before descending: untyped intermediates may exceed the target range.
 		if c := e.info.Types[expr].Value; c != nil {
-			if c.Kind() == constant.Bool {
-				return operand{b: constant.BoolVal(c)}, nil
-			}
-			n, ok := constant.Int64Val(c)
-			if !ok || signed(n, e.bits) != n {
-				return operand{}, fmt.Errorf("constant %s outside int%d", c, e.bits)
-			}
-			return operand{n: big.NewInt(n)}, nil
+			return e.constant(c)
 		}
 	}
 	switch x := expr.(type) {
-	case *ast.Ident:
-		obj := e.uses[x]
-		if v, ok := e.vars[obj]; ok {
+	case *ast.Ident, *ast.SelectorExpr:
+		place, obj := subset.Resolve(x, e.uses)
+		if v, ok := e.vars[place]; ok {
 			return v, nil
 		}
-		if c, ok := obj.(*types.Const); ok && c.Val().Kind() == constant.Bool {
-			return operand{b: constant.BoolVal(c.Val())}, nil
+		if obj != nil && e.info == nil {
+			return e.constant(obj.Val())
 		}
-		return operand{}, fmt.Errorf("unbound name %s", x.Name)
+		return operand{}, fmt.Errorf("unbound expression %s", types.ExprString(x))
 	case *ast.BasicLit:
 		if e.info == nil {
+			if x.Kind == token.STRING {
+				s, err := strconv.Unquote(x.Value)
+				return operand{kind: types.String, s: s}, err
+			}
 			if n, ok := new(big.Int).SetString(x.Value, 10); ok {
-				return operand{n: n}, nil
+				return operand{kind: types.Int, n: n}, nil
 			}
 		}
 	case *ast.ParenExpr:
@@ -225,7 +266,7 @@ func (e evaluator) expr(expr ast.Expr) (operand, error) {
 		}
 		switch x.Op {
 		case token.NOT:
-			return operand{b: !a.b}, nil
+			return boolean(!a.b), nil
 		case token.SUB:
 			return e.integer(new(big.Int).Neg(a.n)), nil
 		}
@@ -250,18 +291,21 @@ func (e evaluator) expr(expr ast.Expr) (operand, error) {
 			return e.integer(new(big.Int).Sub(a.n, b.n)), nil
 		case token.EQL, token.NEQ:
 			equal := a.b == b.b
-			if a.n != nil {
+			switch a.kind {
+			case types.Int:
 				equal = a.n.Cmp(b.n) == 0
+			case types.String:
+				equal = a.s == b.s
 			}
-			return operand{b: equal == (x.Op == token.EQL)}, nil
+			return boolean(equal == (x.Op == token.EQL)), nil
 		case token.LSS:
-			return operand{b: a.n.Cmp(b.n) < 0}, nil
+			return boolean(a.n.Cmp(b.n) < 0), nil
 		case token.LEQ:
-			return operand{b: a.n.Cmp(b.n) <= 0}, nil
+			return boolean(a.n.Cmp(b.n) <= 0), nil
 		case token.GTR:
-			return operand{b: a.n.Cmp(b.n) > 0}, nil
+			return boolean(a.n.Cmp(b.n) > 0), nil
 		case token.GEQ:
-			return operand{b: a.n.Cmp(b.n) >= 0}, nil
+			return boolean(a.n.Cmp(b.n) >= 0), nil
 		}
 	}
 	return operand{}, fmt.Errorf("unexpected expression %T", expr)

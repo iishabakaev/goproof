@@ -181,7 +181,7 @@ func F(true bool, λ int)(out bool){
  return true
 }`)
 	e := encode(t, f)
-	if strings.Contains(e.Header, "λ") || e.Inputs[0] != (Symbol{"arg0", 0}) || e.Output != (Symbol{"out", 0}) {
+	if strings.Contains(e.Header, "λ") || e.Inputs[0] != (Symbol{"arg0", 0, types.Bool}) || e.Output != (Symbol{"out", 0, types.Bool}) {
 		t.Fatal(e.Header)
 	}
 	check(t, e, "(= arg1 (_ bv0 64))", true, true, false)

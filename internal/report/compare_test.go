@@ -57,6 +57,8 @@ func TestCompareStrictInput(t *testing.T) {
 		{`"open":0`, `"open":"0"`},
 		{`"signature":null,`, ""},
 		{`"receiver":"*T"`, `"receiver":""`},
+		{`"signature":null`, `"signature":null,"externalConstants":false`},
+		{`"signature":null`, `"signature":null,"externalConstants":true`},
 		{`"version":"5.4.1"`, `"version":null`},
 		{`"version":"5.4.1"`, `"version":"unknown"`},
 		{`"budget":"1s"`, `"budget":"0s"`},

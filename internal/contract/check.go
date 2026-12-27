@@ -5,6 +5,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+
+	"github.com/iishabakaev/goproof/internal/subset"
 )
 
 type Directive string
@@ -15,8 +17,8 @@ const (
 )
 
 // Condition retains the original Parse tree. Types records the contract
-// kind of every expression (Int is mathematical, without machine bounds).
-// Uses maps each name to its signature variable or predeclared boolean.
+// kind of scalar expressions (Int is mathematical, without machine bounds).
+// Uses records signature variables, direct fields, imports and constants.
 type Condition struct {
 	Directive Directive
 	Expr      ast.Expr
@@ -28,7 +30,14 @@ type Condition struct {
 // Requires reads parameters at entry. Ensures reads them at exit and
 // binds the result variable to the actual return value.
 func Check(expr ast.Expr, d Directive, sig *types.Signature, fset *token.FileSet) (*Condition, error) {
+	return CheckInScope(expr, d, sig, fset, types.Universe)
+}
+
+// CheckInScope additionally resolves names in the declaring file, its
+// package and the universe. Signature names shadow all three scopes.
+func CheckInScope(expr ast.Expr, d Directive, sig *types.Signature, fset *token.FileSet, scope *types.Scope) (*Condition, error) {
 	c := checker{
+		scope: scope,
 		Condition: Condition{
 			Directive: d, Expr: expr,
 			Types: make(map[ast.Expr]types.BasicKind),
@@ -48,7 +57,7 @@ func Check(expr ast.Expr, d Directive, sig *types.Signature, fset *token.FileSet
 	if sig.Results().Len() == 1 {
 		c.result = sig.Results().At(0)
 	}
-	if err := c.expect(expr, types.Bool); err != nil {
+	if _, err := c.expect(expr, types.Bool); err != nil {
 		return nil, err
 	}
 	return &c.Condition, nil
@@ -56,6 +65,7 @@ func Check(expr ast.Expr, d Directive, sig *types.Signature, fset *token.FileSet
 
 type checker struct {
 	Condition
+	scope  *types.Scope
 	fset   *token.FileSet
 	names  map[string]*types.Var
 	result *types.Var
@@ -65,75 +75,150 @@ func (c *checker) invalid(e ast.Expr, format string, args ...any) error {
 	return &Invalid{c.fset.PositionFor(e.Pos(), false), fmt.Sprintf(format, args...)}
 }
 
-// A want of types.Invalid leaves the kind unconstrained.
-func (c *checker) expect(e ast.Expr, want types.BasicKind) error {
+func (c *checker) lookup(id *ast.Ident) (types.Object, error) {
+	var obj types.Object
+	if c.result != nil && id.Name != "_" && id.Name == c.result.Name() {
+		if c.Directive == Requires {
+			return nil, c.invalid(id, "result %q is unavailable in requires", id.Name)
+		}
+		obj = c.result
+	} else if v := c.names[id.Name]; v != nil {
+		obj = v
+	} else {
+		_, obj = c.scope.LookupParent(id.Name, token.NoPos)
+		if obj == types.Universe.Lookup("iota") {
+			obj = nil
+		}
+		switch obj.(type) {
+		case nil:
+			return nil, c.invalid(id, "unknown name %q", id.Name)
+		case *types.Const, *types.PkgName:
+		default:
+			return nil, c.invalid(id, "%q is not a constant", id.Name)
+		}
+	}
+	c.Uses[id] = obj
+	return obj, nil
+}
+
+func (c *checker) selector(n *ast.SelectorExpr) (types.Type, error) {
+	var t types.Type
+	if id, ok := n.X.(*ast.Ident); ok {
+		obj, err := c.lookup(id)
+		if err != nil {
+			return nil, err
+		}
+		if pkg, ok := obj.(*types.PkgName); ok {
+			if pkg.Imported() == nil {
+				return nil, c.invalid(id, "missing imported package %q", id.Name)
+			}
+			constant, ok := pkg.Imported().Scope().Lookup(n.Sel.Name).(*types.Const)
+			if !ok || !constant.Exported() {
+				return nil, c.invalid(n.Sel, "expected an exported constant %q", n.Sel.Name)
+			}
+			c.Uses[n.Sel] = constant
+			return constant.Type(), nil
+		}
+		t = obj.Type()
+	} else {
+		var err error
+		t, err = c.expr(n.X)
+		if err != nil {
+			return nil, err
+		}
+	}
+	obj, index, indirect := types.LookupFieldOrMethod(t, false, c.result.Pkg(), n.Sel.Name)
+	field, ok := obj.(*types.Var)
+	if !ok || !field.IsField() || len(index) != 1 || indirect || n.Sel.Name == "_" {
+		return nil, c.invalid(n.Sel, "unknown or inaccessible field %q", n.Sel.Name)
+	}
+	c.Uses[n.Sel] = field
+	return field.Type(), nil
+}
+
+// Keep nominal types through operations, but impose no representability
+// bound when combining an untyped integer with a typed one.
+func (c *checker) expect(e ast.Expr, want types.BasicKind) (types.Type, error) {
+	t, err := c.expr(e)
+	if err != nil {
+		return nil, err
+	}
+	k := subset.Kind(t)
+	if k == types.Invalid {
+		return nil, c.invalid(e, "expected a supported scalar, got %s", t)
+	}
+	if want != types.Invalid && want != k {
+		return nil, c.invalid(e, "expected %s, got %s", types.Typ[want], types.Typ[k])
+	}
+	c.Types[e] = k
+	return t, nil
+}
+
+func (c *checker) expr(e ast.Expr) (types.Type, error) {
 	switch n := e.(type) {
 	case *ast.BasicLit:
-		c.Types[e] = types.Int
+		if n.Kind == token.STRING {
+			return types.Typ[types.UntypedString], nil
+		}
+		return types.Typ[types.UntypedInt], nil
 	case *ast.Ident:
-		v := c.names[n.Name]
-		if c.result != nil && n.Name != "_" && n.Name == c.result.Name() {
-			if c.Directive == Requires {
-				return c.invalid(n, "result %q is unavailable in requires", n.Name)
-			}
-			v = c.result
+		obj, err := c.lookup(n)
+		if err != nil {
+			return nil, err
 		}
-		if v == nil {
-			if n.Name != "true" && n.Name != "false" {
-				return c.invalid(n, "unknown name %q", n.Name)
-			}
-			c.Uses[n] = types.Universe.Lookup(n.Name)
-			c.Types[e] = types.Bool
-			break
+		if _, ok := obj.(*types.PkgName); ok {
+			return nil, c.invalid(n, "expected a value, got package %q", n.Name)
 		}
-		switch types.Unalias(v.Type()) {
-		case types.Typ[types.Int]:
-			c.Types[e] = types.Int
-		case types.Typ[types.Bool]:
-			c.Types[e] = types.Bool
-		default:
-			return fmt.Errorf("unsupported signature type %s", v.Type())
-		}
-		c.Uses[n] = v
+		return obj.Type(), nil
+	case *ast.SelectorExpr:
+		return c.selector(n)
 	case *ast.ParenExpr:
-		if err := c.expect(n.X, types.Invalid); err != nil {
-			return err
+		t, err := c.expr(n.X)
+		if err == nil {
+			c.Types[n.X] = subset.Kind(t)
 		}
-		c.Types[e] = c.Types[n.X]
+		return t, err
 	case *ast.UnaryExpr:
-		kind := types.Int
+		k := types.Int
 		if n.Op == token.NOT {
-			kind = types.Bool
+			k = types.Bool
 		}
-		if err := c.expect(n.X, kind); err != nil {
-			return err
-		}
-		c.Types[e] = kind
+		return c.expect(n.X, k)
 	case *ast.BinaryExpr:
-		operand, result := types.Int, types.Bool
+		operand := types.Int
 		switch n.Op {
-		case token.ADD, token.SUB:
-			result = types.Int
-		case token.LSS, token.LEQ, token.GTR, token.GEQ:
+		case token.ADD, token.SUB, token.LSS, token.LEQ, token.GTR, token.GEQ:
 		case token.LAND, token.LOR:
 			operand = types.Bool
 		case token.EQL, token.NEQ:
 			operand = types.Invalid
 		default:
-			return c.invalid(n, "unsupported operator %s", n.Op)
+			return nil, c.invalid(n, "unsupported operator %s", n.Op)
 		}
-		if err := c.expect(n.X, operand); err != nil {
-			return err
+		left, err := c.expect(n.X, operand)
+		if err != nil {
+			return nil, err
 		}
-		if err := c.expect(n.Y, c.Types[n.X]); err != nil {
-			return err
+		right, err := c.expect(n.Y, c.Types[n.X])
+		if err != nil {
+			return nil, err
 		}
-		c.Types[e] = result
-	default:
-		return c.invalid(e, "unsupported expression")
+		if untyped(left) {
+			left = right
+		} else if !untyped(right) && !types.Identical(left, right) {
+			return nil, c.invalid(n.Y, "incompatible types %s and %s", left, right)
+		}
+		switch n.Op {
+		case token.ADD, token.SUB, token.LAND, token.LOR:
+			return left, nil
+		default:
+			return types.Typ[types.UntypedBool], nil
+		}
 	}
-	if got := c.Types[e]; want != types.Invalid && got != want {
-		return c.invalid(e, "expected %s, got %s", types.Typ[want], types.Typ[got])
-	}
-	return nil
+	return nil, c.invalid(e, "unsupported expression")
+}
+
+func untyped(t types.Type) bool {
+	b, ok := t.(*types.Basic)
+	return ok && b.Info()&types.IsUntyped != 0
 }

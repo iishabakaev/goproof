@@ -201,7 +201,7 @@ func condition(c targets.Condition) JSONCondition {
 
 func jsonFunction(f Function, bits int) (JSONFunction, error) {
 	src := f.Function
-	fn := JSONFunction{Name: src.Decl.Name.Name, Pos: position(src.Package.FileSet.PositionFor(src.Decl.Pos(), false)), Status: f.Status,
+	fn := JSONFunction{Name: src.Decl.Name.Name, ExternalConstants: src.DependentContract(), Pos: position(src.Package.FileSet.PositionFor(src.Decl.Pos(), false)), Status: f.Status,
 		Diagnostics: []JSONDiagnostic{}, Requires: []JSONCondition{}, Goals: []JSONGoal{}}
 	sig := src.Signature
 	if recv := sig.Recv(); recv != nil {
@@ -269,10 +269,29 @@ func jsonValue(v concrete.Value, bits int) (any, error) {
 	if v.Kind == types.Bool {
 		return v.Bool, nil
 	}
+	if v.Kind == types.String {
+		return v.Text(), nil
+	}
 	if v.Kind != types.Int || bits != 64 && (bits != 32 || int64(int32(v.Int)) != v.Int) {
 		return nil, fmt.Errorf("invalid witness value for %d-bit build", bits)
 	}
-	return value(v), nil
+	return v.Text(), nil
+}
+
+func jsonInput(in witness.Input, bits int) (JSONInput, error) {
+	if in.Fields == nil {
+		value, err := jsonValue(in.Value, bits)
+		return JSONInput{Name: in.Name, Value: value}, err
+	}
+	fields := make([]JSONInput, len(in.Fields))
+	for i, field := range in.Fields {
+		v, err := jsonInput(field, bits)
+		if err != nil {
+			return JSONInput{}, err
+		}
+		fields[i] = v
+	}
+	return JSONInput{Name: in.Name, Value: fields}, nil
 }
 
 func jsonWitness(f targets.Function, w *witness.Witness, bits int) (JSONWitness, error) {
@@ -281,16 +300,16 @@ func jsonWitness(f targets.Function, w *witness.Witness, bits int) (JSONWitness,
 		return JSONWitness{}, err
 	}
 	out := JSONWitness{Inputs: []JSONInput{}, Branches: []JSONBranch{}, ReturnPos: position(w.ReturnPos), Result: result}
-	values := make(map[string]concrete.Value, len(w.Inputs))
+	values := make(map[string]witness.Input, len(w.Inputs))
 	for _, in := range w.Inputs {
-		values[in.Name] = in.Value
+		values[in.Name] = in
 	}
 	for p := range f.Signature.Params().Variables() {
-		v, err := jsonValue(values[p.Name()], bits)
+		v, err := jsonInput(values[p.Name()], bits)
 		if err != nil {
 			return JSONWitness{}, err
 		}
-		out.Inputs = append(out.Inputs, JSONInput{Name: p.Name(), Value: v})
+		out.Inputs = append(out.Inputs, v)
 	}
 	pkg := f.Package
 	for _, b := range w.Path.Branches {

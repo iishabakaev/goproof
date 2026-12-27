@@ -3,6 +3,7 @@ package proof
 import (
 	"context"
 	"fmt"
+	"go/types"
 	"math"
 
 	"github.com/iishabakaev/goproof/internal/concrete"
@@ -21,12 +22,17 @@ func variables(e *formula.Encoder) []solver.Variable {
 
 // Keep the model's output for independent replay, even if it is inconsistent
 // with the return expression. Never truncate an out-of-range model value.
-func candidate(ctx context.Context, p Pair, vars []solver.Variable, model map[string]solver.Value) (*witness.Candidate, error) {
-	if len(model) != len(vars) {
-		return nil, fmt.Errorf("proof: got %d model values, want %d", len(model), len(vars))
+func candidate(ctx context.Context, p Pair, e *formula.Encoder, model map[string]solver.Value) (*witness.Candidate, error) {
+	count := len(e.Inputs) + 1
+	if len(model) != count {
+		return nil, fmt.Errorf("proof: got %d model values, want %d", len(model), count)
 	}
-	values := make([]concrete.Value, len(vars))
-	for i, v := range vars {
+	values := make([]concrete.Value, count)
+	for i := range values {
+		v := e.Output
+		if i < len(e.Inputs) {
+			v = e.Inputs[i]
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -35,11 +41,17 @@ func candidate(ctx context.Context, p Pair, vars []solver.Variable, model map[st
 			return nil, fmt.Errorf("proof: missing model value for %s", v.Name)
 		}
 		switch {
-		case v.Width == 0 && x.Int == nil:
+		case v.Kind == types.Bool && x.Int == nil:
 			values[i] = concrete.Boolean(x.Bool)
-		case v.Width != 0 && x.Int != nil && x.Int.IsInt64():
+		case v.Kind == types.String && x.Int != nil && x.Int.IsInt64() && !x.Bool:
+			s, ok := e.StringValue(x.Int.Int64())
+			if !ok {
+				return nil, fmt.Errorf("proof: invalid string label for %s", v.Name)
+			}
+			values[i] = concrete.String(s)
+		case v.Kind == types.Int && x.Int != nil && x.Int.IsInt64() && !x.Bool:
 			n := x.Int.Int64()
-			if v.Width == 32 && (n < math.MinInt32 || n > math.MaxInt32) {
+			if v.Bits == 32 && (n < math.MinInt32 || n > math.MaxInt32) {
 				return nil, fmt.Errorf("proof: %s outside int32", v.Name)
 			}
 			values[i] = concrete.Integer(n)

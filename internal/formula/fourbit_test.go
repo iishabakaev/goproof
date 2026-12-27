@@ -102,7 +102,7 @@ func checkRows(t *testing.T, e *Encoder, rows []fourbit.Row) {
 			fmt.Fprintf(&script, "(assert (= %s%s %s))\n", prefix, e.Inputs[j].Name, lit)
 		}
 		probe := func(label string, v term, want any) {
-			s := Symbol{fmt.Sprintf("v%d", len(variables)), v.bits}
+			s := Symbol{Name: fmt.Sprintf("v%d", len(variables)), Bits: v.bits}
 			script.WriteString(s.declaration(e.linear))
 			fmt.Fprintf(&script, "(assert (= %s %s))\n", s.Name, rename.Replace(v.text))
 			variables = append(variables, solver.Variable{Name: s.Name, Width: s.Bits})

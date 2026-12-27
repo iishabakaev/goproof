@@ -179,8 +179,11 @@ func signature(s *JSONSignature) (*types.Signature, error) {
 	seen := map[string]bool{}
 	var vars []*types.Var
 	for _, p := range append(slices.Clip(s.Inputs), s.Result) {
-		if !token.IsIdentifier(p.Name) || p.Name == "_" || seen[p.Name] || p.Type != "int" && p.Type != "bool" {
+		if !token.IsIdentifier(p.Name) || p.Name == "_" || seen[p.Name] {
 			return nil, fmt.Errorf("invalid signature parameter %+v", p)
+		}
+		if p.Type != "int" && p.Type != "bool" && p.Type != "string" {
+			return nil, fmt.Errorf("cannot reconstruct signature type %q from JSON v1", p.Type)
 		}
 		seen[p.Name] = true
 		vars = append(vars, types.NewParam(token.NoPos, nil, p.Name, types.Universe.Lookup(p.Type).Type()))
@@ -203,8 +206,8 @@ func tokens(text string, kind contract.Directive, sig *types.Signature) (string,
 	if _, err := contract.Check(expr, kind, sig, fs); err != nil {
 		return "", err
 	}
-	// No allowed token contains whitespace. Keep a separator even between
-	// operators so that e.g. two unary minuses never become a decrement.
+	// Preserve whitespace inside string tokens and separate operators so
+	// that two unary minuses never become a decrement.
 	var sc scanner.Scanner
 	sc.Init(file, []byte(text), nil, 0)
 	var parts []string

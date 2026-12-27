@@ -217,7 +217,7 @@ func G(я T) (r int) {
 	return я.Read()
 }
 ` + identity, []solver.Result{sat, closed, closed}, []string{
-			"p.go:6:11: Unknown p.G: допустимы только встроенные int и bool (p.go:6:11)",
+			"p.go:6:11: Unknown p.G: нужны int, bool, string, определённые на них типы или именованные структуры на входе (p.go:6:11)",
 			"p.go:7:12: Unknown p.G: вызов Read не поддерживается. Проверка типов контракта пропущена (p.go:7:12)",
 		}},
 		{"contradiction", "//proof:requires x\n//proof:requires !x\n" + identity,
@@ -324,4 +324,30 @@ func TestZ3Allocate(t *testing.T) {
 		"p.go:8:1: Violated allocate.Allocate result <= limit used=8 limit=10 amount=5 (amount > limit-used)=true result=13 ensures p.go:8:1 return p.go:14:3",
 		"p.go:11:1: Violated allocate.Allocate amount <= limit-used || result == used used=8 limit=10 amount=5 (amount > limit-used)=true result=13 ensures p.go:11:1 return p.go:14:3")
 	check(t, a, fixed)
+}
+
+func TestConstantChangesAcrossPasses(t *testing.T) {
+	if _, err := exec.LookPath("z3"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, decl, goal, body string }{
+		{"contract", "flag", "r == flag", "!false"},
+		{"body", "flag", "r", "flag"},
+		{"shadow true", "true", "r == true", "!false"},
+		{"shadow false", "false", "r != false", "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := New(10*time.Second, nil)
+			source := func(value string) string {
+				return "package p\nconst " + tc.decl + " = " + value + "\n//proof:ensures " + tc.goal + "\nfunc F()(r bool){return " + tc.body + "}"
+			}
+			good, bad := "1==1", "1==2"
+			if tc.decl == "false" {
+				good, bad = bad, good
+			}
+			check(t, a, source(good))
+			check(t, a, source(bad), "p.go:3:1: Violated p.F")
+			check(t, a, source(good))
+		})
+	}
 }

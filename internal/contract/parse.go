@@ -41,7 +41,7 @@ func Parse(text string, start token.Pos, fset *token.FileSet) (ast.Expr, error) 
 			break
 		}
 		switch tok {
-		case token.IDENT, token.LPAREN, token.RPAREN, token.NOT,
+		case token.IDENT, token.PERIOD, token.STRING, token.LPAREN, token.RPAREN, token.NOT,
 			token.ADD, token.SUB, token.LSS, token.LEQ, token.GTR, token.GEQ, token.EQL, token.NEQ, token.LAND, token.LOR:
 			continue
 		case token.COMMENT:
@@ -71,6 +71,8 @@ func Parse(text string, start token.Pos, fset *token.FileSet) (ast.Expr, error) 
 	delta := start - base
 	for node := range ast.Preorder(expr) {
 		switch n := node.(type) {
+		case *ast.SelectorExpr:
+			// Positions belong to X and Sel.
 		case *ast.Ident:
 			n.NamePos += delta
 		case *ast.BasicLit:

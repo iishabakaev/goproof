@@ -118,7 +118,7 @@ func F(я T) (ok bool) {
 		}
 		return out
 	}
-	const signature = "допустимы только встроенные int и bool"
+	const signature = "нужны int, bool, string, определённые на них типы или именованные структуры на входе"
 	const call = "вызов First не поддерживается. Проверка типов контракта пропущена"
 	out := run(2, ".")
 	requireFailureText(t, out,

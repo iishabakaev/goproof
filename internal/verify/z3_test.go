@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -66,7 +67,7 @@ func TestZ3Allocate(t *testing.T) {
 			if len(r.Errors) != 0 || w.Goal.Function != "Allocate" || w.Condition != "result <= limit" ||
 				w.ConditionPos.Line != 8 || w.ConditionPos.Column != 1 || w.ReturnPos.Line != 14 || w.ReturnPos.Column != 3 ||
 				w.ReturnPos.Filename != f.Package.Files[0].Name || w.ConditionPos.Filename != w.ReturnPos.Filename ||
-				!slices.Equal(w.Inputs, want) || w.Result != concrete.Integer(13) || w.Path.Return != stmt.Body.List[0] ||
+				!reflect.DeepEqual(w.Inputs, want) || w.Result != concrete.Integer(13) || w.Path.Return != stmt.Body.List[0] ||
 				!slices.Equal(w.Path.Branches, []paths.Branch{{Cond: stmt.Cond, Taken: true}}) {
 				t.Fatal(w)
 			}

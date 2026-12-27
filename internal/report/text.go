@@ -6,13 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"go/token"
-	"go/types"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/iishabakaev/goproof/internal/concrete"
 	"github.com/iishabakaev/goproof/internal/targets"
 	"github.com/iishabakaev/goproof/internal/verify"
 	"github.com/iishabakaev/goproof/internal/witness"
@@ -185,13 +182,13 @@ func goalText(f Function, g verify.Goal, name string) string {
 func witnessText(f Function, name string, w *witness.Witness) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "  %s: Violated %s\n    %s: %s\n", w.ReturnPos, name, w.ConditionPos, w.Condition)
-	values := make(map[string]concrete.Value, len(w.Inputs))
+	values := make(map[string]witness.Input, len(w.Inputs))
 	for _, i := range w.Inputs {
-		values[i.Name] = i.Value
+		values[i.Name] = i
 	}
 	var inputs []string
 	for param := range f.Function.Signature.Params().Variables() {
-		inputs = append(inputs, param.Name()+"="+value(values[param.Name()]))
+		inputs = append(inputs, param.Name()+"="+values[param.Name()].Text())
 	}
 	if len(inputs) > 0 {
 		fmt.Fprintf(&out, "    %s\n", strings.Join(inputs, " "))
@@ -207,13 +204,6 @@ func witnessText(f Function, name string, w *witness.Witness) string {
 			}
 		}
 	}
-	fmt.Fprintf(&out, "    %s=%s", f.Function.Signature.Results().At(0).Name(), value(w.Result))
+	fmt.Fprintf(&out, "    %s=%s", f.Function.Signature.Results().At(0).Name(), w.Result.Text())
 	return out.String()
-}
-
-func value(v concrete.Value) string {
-	if v.Kind == types.Bool {
-		return strconv.FormatBool(v.Bool)
-	}
-	return strconv.FormatInt(v.Int, 10)
 }

@@ -25,7 +25,7 @@ func source(t *testing.T, text string) (token.Pos, *token.FileSet) {
 }
 
 func TestParse(t *testing.T) {
-	for _, text := range []string{"0", "true", "false", "(-x + 0)", "!ok", "a-b-c", "a+b <= c && ok || !ok", "a < b", "a > b", "a >= b", "a == b", "a != b", "x + true", "x == ok", "x + 1"} {
+	for _, text := range []string{"p.a.b", "(`a b` == \"a b\")", "0", "true", "false", "(-x + 0)", "!ok", "a-b-c", "a+b <= c && ok || !ok", "a < b", "a > b", "a >= b", "a == b", "a != b", "x + true", "x == ok", "x + 1"} {
 		start, fs := source(t, text)
 		expr, err := Parse(text, start, fs)
 		if err != nil {
@@ -77,7 +77,8 @@ func TestLiteralAndPositions(t *testing.T) {
 func TestInvalid(t *testing.T) {
 	for text, offset := range map[string]int{
 		"": 0, "01": 0, "1_000": 0, "0x10": 0, "0b11": 0, "0o7": 0, "1.0": 0, "'a'": 0,
-		"x.y": 1, "x[0]": 1, "x = y": 2, "f()": 1, "old(x)": 3, "x * y": 2, "x / y": 2, "+x": 0, "x // comment": 2, "x /* c */": 2,
+		`"\q"`: 2, "\x60open": 0,
+		"x.": 2, "x[0]": 1, "x = y": 2, "f()": 1, "old(x)": 3, "x * y": 2, "x / y": 2, "+x": 0, "x // comment": 2, "x /* c */": 2,
 		"x y": 2, "x; y": 1, "x;": 1, "x +": 3, "(x": 2, "x\ny": 1, "\uFEFFx": 0,
 		"число\t* 2": len("число\t"), "число\t+ )": len("число\t+ "),
 	} {

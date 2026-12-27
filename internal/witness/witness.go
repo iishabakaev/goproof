@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"go/token"
+	"go/types"
+	"strings"
 
 	"github.com/iishabakaev/goproof/internal/concrete"
 	"github.com/iishabakaev/goproof/internal/paths"
@@ -21,13 +23,43 @@ const (
 type Candidate struct {
 	Goal   targets.Key
 	Path   paths.Path
-	Inputs []concrete.Value // signature order
+	Inputs []concrete.Value // scalar leaves in targets.Function.Inputs order
 	Result concrete.Value
 }
 
+// Input preserves one parameter or direct field. Fields is non-nil for
+// structures, including empty ones. Only scalars use Value.
 type Input struct {
-	Name  string
-	Value concrete.Value
+	Name   string
+	Value  concrete.Value
+	Fields []Input
+}
+
+// Text renders a value in declaration order. String values use Go quoting.
+func (in Input) Text() string {
+	if in.Fields == nil {
+		return in.Value.Text()
+	}
+	parts := make([]string, len(in.Fields))
+	for i, field := range in.Fields {
+		parts[i] = field.Name + ": " + field.Text()
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+// Reassemble the checked input layout in the same depth-first order.
+func input(v *types.Var, values *[]concrete.Value) Input {
+	in := Input{Name: v.Name()}
+	if fields, ok := v.Type().Underlying().(*types.Struct); ok {
+		in.Fields = make([]Input, 0, fields.NumFields())
+		for field := range fields.Fields() {
+			in.Fields = append(in.Fields, input(field, values))
+		}
+	} else {
+		in.Value = (*values)[0]
+		*values = (*values)[1:]
+	}
+	return in
 }
 
 type Witness struct {
@@ -116,11 +148,12 @@ func replay(ctx context.Context, f targets.Function, c Candidate) (*Witness, err
 		}
 		w := &Witness{Goal: g.Key, Condition: g.Directive.Expr, ConditionPos: g.Position,
 			ReturnPos: f.Package.FileSet.PositionFor(e.Return.Pos(), false), Path: path, Result: e.Result}
-		for j, v := range c.Inputs {
+		values := c.Inputs
+		for param := range f.Signature.Params().Variables() {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			w.Inputs = append(w.Inputs, Input{Name: f.Signature.Params().At(j).Name(), Value: v})
+			w.Inputs = append(w.Inputs, input(param, &values))
 		}
 		return w, nil
 	}

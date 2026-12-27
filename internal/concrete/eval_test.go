@@ -193,3 +193,36 @@ func TestAllocateDefects(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordReplay(t *testing.T) {
+	f := load(t, "386", `type Label string
+type Flag bool
+type Entry struct { Key Label; Active Flag }
+type Request struct { Empty struct{}; A, B Entry }
+//proof:requires x.A.Active
+//proof:ensures r == x.A.Key
+//proof:ensures r == x.B.Key
+func Pick(x Request, y Entry)(r Label) {
+    if x.A.Active && x.A.Key != y.Key {return x.A.Key}
+    return x.B.Key
+}`)
+	for _, other := range []string{"\xff", "�", ""} {
+		for _, active := range []bool{false, true} {
+			in := []Value{String("\xff"), Boolean(active), String(""), Boolean(!active), String(other), Boolean(false)}
+			e := run(t, f, in...)
+			taken := active && "\xff" != other
+			if !slices.Equal(e.Requires, []bool{active}) || !slices.Equal(e.Ensures, []bool{taken, !taken}) ||
+				len(e.Path) != 1 || e.Path[0].Taken != taken || e.Result != map[bool]Value{true: in[0], false: in[2]}[taken] {
+				t.Fatal(in, e)
+			}
+		}
+	}
+	mixed := String("")
+	mixed.Int = 1
+	for _, bad := range []Value{Boolean(false), Integer(0), mixed} {
+		in := []Value{bad, Boolean(true), String(""), Boolean(false), String(""), Boolean(false)}
+		if _, err := Evaluate(t.Context(), f, in); err == nil {
+			t.Fatalf("accepted malformed field %+v", bad)
+		}
+	}
+}

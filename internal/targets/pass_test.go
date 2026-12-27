@@ -72,7 +72,8 @@ func virtualPass(t *testing.T, arch string, files map[string]string) *analysis.P
 		Fset: token.NewFileSet(), TypesSizes: types.SizesFor("gc", arch),
 		TypesInfo: &types.Info{
 			Defs: make(map[*ast.Ident]types.Object), Uses: make(map[*ast.Ident]types.Object),
-			Types: make(map[ast.Expr]types.TypeAndValue),
+			Types:  make(map[ast.Expr]types.TypeAndValue),
+			Scopes: make(map[ast.Node]*types.Scope), Selections: make(map[*ast.SelectorExpr]*types.Selection),
 		},
 		ReadFile: func(name string) ([]byte, error) {
 			if src, ok := files[name]; ok {
@@ -191,7 +192,7 @@ func G(x T) (r int)
 		t.Fatalf("%v: %v", r, err)
 	}
 	for _, f := range r.Functions {
-		if f.Status != Unknown || len(f.Diagnostics) != 1 || f.Diagnostics[0].Message != "допустимы только встроенные int и bool" {
+		if f.Status != Unknown || len(f.Diagnostics) != 1 || f.Diagnostics[0].Message != "нужны int, bool, string, определённые на них типы или именованные структуры на входе" {
 			t.Error(f)
 		}
 	}

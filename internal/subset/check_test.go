@@ -1,6 +1,7 @@
 package subset
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -20,7 +21,10 @@ func checkSource(t *testing.T, src any) *Unknown {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+		Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
+	}
 	if _, err := new(types.Config).Check("p", fs, []*ast.File{f}, info); err != nil {
 		t.Fatal(err)
 	}
@@ -33,6 +37,11 @@ func TestSupported(t *testing.T) {
 	}
 	for _, src := range []string{
 		"func F()(r bool){return true || false}",
+		"type int bool; func F(x int)(r int){return !x}",
+		"const true = false; func F()(r bool){return true}",
+		"type A string; const x A = \"abc\"; func F(a A)(r bool){return a != x}",
+		"type P struct{ Meta struct{ Flag bool } }; func F(p P)(r bool){return p.Meta.Flag}",
+		"type N int; type Q struct { n N }; type P struct { X Q }; func F(p P)(r N){return (p.X).n + 1}",
 		"func F(true int, false bool)(r int){if false {return true}; return 0}",
 		"func F(int, bool int)(r int){return int-bool}",
 		"func F(x,y (int), b bool)(r int){ if !(x<y || x>=0) && b==true { {return -x+y} } else if x>0 {if x<=y {return x-y}} else {return 1}; return 12 }",
@@ -61,7 +70,7 @@ func TestUnknown(t *testing.T) {
 		"results":          "func @F()(r,s int){return 0,1}",
 		"uint":             "func F(x @uint)(r int){return 0}",
 		"uint result":      "func F()(r @uint){return 0}",
-		"shadow int":       "type int bool; func F(x @int)(r bool){return false}",
+		"shadow int":       "type int uint; func F(x @int)(r bool){return false}",
 		"shadow bool":      "type bool = int; func F()(r @bool){return 0}",
 		"alias":            "type I = int; func F()(r @I){return 0}",
 		"pointer":          "func F(x @*int)(r int){return 0}",
@@ -71,7 +80,7 @@ func TestUnknown(t *testing.T) {
 		"write":            fn + "x @= 0; return x}",
 		"increment":        fn + "@x++; return x}",
 		"global":           "var y int; " + fn + "return @y}",
-		"shadow true":      "const true = false; func F()(r bool){return @true}",
+		"shadow true":      "var true = false; func F()(r bool){return @true}",
 		"shadow false":     "var false bool; func F()(r bool){return @false}",
 		"bare":             fn + "@return}",
 		"init":             fn + "if @y:=x; y>0{return y}; return x}",
@@ -91,6 +100,25 @@ func TestUnknown(t *testing.T) {
 		"leading zero":     fn + "return @01}",
 		"float":            fn + "return @1.0}",
 		"byte column":      fn + "/*ё*/ return x @/ 2}",
+
+		"scalar alias in field": "type S = string; type P struct { X S }; func F(p @P)(r string){return p.X}",
+		"generic field":         "type S[T any] struct{ V T }; type P struct { X S[int] }; func F(p @P)(r int){return p.X.V}",
+		"generic scalar":        "type S[T any] int; func F(p @S[int])(r int){return 1}",
+		"embedding":             "type X struct { V bool }; type S struct { X }; func F(p @S)(r bool){return p.V}",
+		"struct result":         "type S struct{}; func F(p S)(r @S){return p}",
+		"struct equality":       "type S struct { X int }; func F(x,y S)(r bool){return x @== y}",
+		"pointer field":         "type S struct { V *int }; func F(x @S)(r int){return 1}",
+		"slice field":           "type S struct { V []int }; func F(x @S)(r int){return 1}",
+		"anonymous":             "func F(s @struct{X int})(r int){return s.X}",
+		"nested pointer":        "type P struct{ X struct{ N *int } }; func F(p @P)(r int){return 1}",
+		"string plus":           "func F(s string)(r string){return s @+ s}",
+		"string order":          "func F(s string)(r bool){return s @< \"abc\"}",
+		"folded concat":         "func F()(r bool){return \"ab\" == \"a\" @+ \"b\"}",
+		"folded order":          fn + "if false && (\"a\" @<= \"b\") { return 1 }; return 0}",
+		"string index":          "func F(s string)(r bool){return @s[0] == 0}",
+		"composite literal":     "type S struct { X int }; func F()(r int){return @S{1}.X}",
+		"mutable external":      "type S struct { X int }; var v S; func F()(r int){return @v.X}",
+		"unsupported constant":  "const x uint=3; func F()(r bool){return @x==x}",
 	} {
 		t.Run(name, func(t *testing.T) {
 			before, after, ok := strings.Cut(marked, "@")
@@ -103,5 +131,39 @@ func TestUnknown(t *testing.T) {
 				t.Fatalf("got %+v, want Unknown at %v", u, want)
 			}
 		})
+	}
+}
+
+func TestLayoutLimits(t *testing.T) {
+	for _, tc := range []struct {
+		fields    string
+		depth     int
+		supported bool
+	}{{"A,B", 8, true}, {"A,B", 16, false}, {"Next", maxDepth, true}, {"Next", maxDepth + 1, false}} {
+		var src strings.Builder
+		src.WriteString("package p\ntype T0 struct{}\n")
+		for i := 1; i <= tc.depth; i++ {
+			fmt.Fprintf(&src, "type T%d struct { %s T%d }\n", i, tc.fields, i-1)
+		}
+		fmt.Fprintf(&src, "func F(p T%d)(r bool){return true}", tc.depth)
+		u := checkSource(t, src.String())
+		if tc.supported != (u == nil) || u != nil && (!strings.Contains(u.Reason, "лимит") || u.Position.Line != tc.depth+3) {
+			t.Errorf("%+v: %+v", tc, u)
+		}
+	}
+}
+
+func TestLayoutPathBudget(t *testing.T) {
+	for _, size := range []int{32, 2048} {
+		// Keep the node count and nesting depth below both other limits.
+		src := "package p\ntype T0 struct{N int}\n"
+		for i := range 10 {
+			src += fmt.Sprintf("type T%d struct{A,B T%d}\n", i+1, i)
+		}
+		src += "type P struct{" + strings.Repeat("X", size) + " T10}\nfunc F(p P)(r bool){return true}"
+		u := checkSource(t, src)
+		if (u == nil) != (size == 32) || u != nil && !strings.Contains(u.Reason, "лимит") {
+			t.Fatal(size, u)
+		}
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"go/token"
-	"go/types"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,7 +13,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/iishabakaev/goproof/internal/concrete"
 	"github.com/iishabakaev/goproof/internal/loader"
 	"github.com/iishabakaev/goproof/internal/proof"
 	"github.com/iishabakaev/goproof/internal/report"
@@ -26,7 +24,7 @@ import (
 
 // New gives each function its own budget. Zero expires immediately.
 // A nil solve selects local Z3 and enables in-memory reuse of complete
-// proofs across passes of this analyzer.
+// proofs of self-contained functions across passes of this analyzer.
 func New(budget time.Duration, solve proof.Solve) *analysis.Analyzer {
 	var cache verify.Cache
 	return &analysis.Analyzer{
@@ -36,6 +34,9 @@ func New(budget time.Duration, solve proof.Solve) *analysis.Analyzer {
 			input, err := targets.FromPass(pass)
 			if err != nil {
 				return nil, fmt.Errorf("Error: %w", err)
+			}
+			if pass.Report == nil {
+				return nil, fmt.Errorf("Error: missing diagnostic sink in analysis pass")
 			}
 			ctx := context.Background()
 			// Drivers visit many packages without any checkable contracts.
@@ -134,20 +135,19 @@ func violation(name, result string, file loader.File, w *witness.Witness) string
 	var out strings.Builder
 	fmt.Fprintf(&out, "Violated %s %s", name, w.Condition)
 	for _, input := range w.Inputs {
-		fmt.Fprintf(&out, " %s=%s", input.Name, value(input.Value))
+		fmt.Fprintf(&out, " %s=%s", input.Name, input.Text())
 	}
 	for _, b := range w.Path.Branches {
 		start, end := b.Cond.Pos()-file.AST.FileStart, b.Cond.End()-file.AST.FileStart
-		cond := strings.Join(strings.Fields(string(file.Source[start:end])), " ")
+		cond := string(file.Source[start:end])
+		// Keep spaces inside literals. A raw string can span physical lines.
+		if !strings.ContainsAny(cond, "\"`") {
+			cond = strings.Join(strings.Fields(cond), " ")
+		} else if strings.ContainsAny(cond, "\r\n") {
+			cond = strconv.Quote(cond)
+		}
 		fmt.Fprintf(&out, " (%s)=%t", cond, b.Taken)
 	}
-	fmt.Fprintf(&out, " %s=%s ensures %s return %s", result, value(w.Result), w.ConditionPos, w.ReturnPos)
+	fmt.Fprintf(&out, " %s=%s ensures %s return %s", result, w.Result.Text(), w.ConditionPos, w.ReturnPos)
 	return out.String()
-}
-
-func value(v concrete.Value) string {
-	if v.Kind == types.Bool {
-		return strconv.FormatBool(v.Bool)
-	}
-	return strconv.FormatInt(v.Int, 10)
 }

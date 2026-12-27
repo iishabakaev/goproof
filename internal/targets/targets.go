@@ -44,6 +44,7 @@ type Function struct {
 	Package     *loader.Package
 	Decl        *ast.FuncDecl
 	Signature   *types.Signature
+	Inputs      []subset.Leaf // scalar leaves of the complete supported input domain
 	IntBits     int
 	Status      Status
 	Diagnostics []Diagnostic
@@ -53,9 +54,8 @@ type Function struct {
 }
 
 // ProofKey identifies the exact problem, independently of source positions.
-// subset.Check admits only built-in types, parameters and literals, so no
-// package binding or function name can affect a Ready body. Revisit this
-// invariant before admitting references to other declarations.
+// Only self-contained proofs may be reused. Neither source text nor a
+// package path captures the values of constants or definitions of types.
 func (f Function) ProofKey() string {
 	const maxKey = 16 << 10
 	if f.Status != Ready || len(f.Goals) == 0 || len(f.code) == 0 || (f.IntBits != 32 && f.IntBits != 64) {
@@ -71,6 +71,14 @@ func (f Function) ProofKey() string {
 			}
 		}
 	}
+	if f.DependentContract() {
+		return ""
+	}
+	for node := range ast.Preorder(f.Decl) {
+		if id, ok := node.(*ast.Ident); ok && external(f.Package.TypesInfo.Uses[id]) {
+			return ""
+		}
+	}
 	var b strings.Builder
 	b.Grow(size)
 	b.WriteByte(byte(f.IntBits))
@@ -83,6 +91,31 @@ func (f Function) ProofKey() string {
 		}
 	}
 	return b.String()
+}
+
+func external(obj types.Object) bool {
+	switch obj.(type) {
+	case *types.Const, *types.TypeName, *types.PkgName:
+		return obj.Pkg() != nil
+	}
+	return false
+}
+
+// DependentContract reports whether interpreting a directive requires
+// more than its text and the signature (even for shadowed true and false).
+func (f Function) DependentContract() bool {
+	for _, list := range [][]Condition{f.Requires, f.Goals} {
+		for _, c := range list {
+			if c.Checked != nil {
+				for _, obj := range c.Checked.Uses {
+					if external(obj) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 type Report struct {
@@ -137,7 +170,11 @@ func Collect(input loader.Result) Report {
 				case len(ds[fn]) == 0:
 					f.Status = Skipped
 				default:
-					f.collect(ds[fn])
+					scope := p.TypesInfo.Scopes[file.AST]
+					if scope == nil {
+						scope = p.TypesInfo.Defs[fn.Name].Pkg().Scope()
+					}
+					f.collect(ds[fn], scope)
 					if f.Status == Ready {
 						start := fn.Type.Params.Pos() - file.AST.FileStart
 						end := fn.End() - file.AST.FileStart
@@ -151,18 +188,17 @@ func Collect(input loader.Result) Report {
 	return r
 }
 
-func (f *Function) collect(ds []directive.Directive) {
+func (f *Function) collect(ds []directive.Directive, scope *types.Scope) {
 	p := f.Package
 	// Check only the signature first. A body issue must not mask a bad contract.
-	header := *f.Decl
-	header.Body = &ast.BlockStmt{}
-	issue := subset.Check(&header, p.TypesInfo, p.FileSet)
+	inputs, issue := subset.Signature(f.Decl, p.TypesInfo, p.FileSet)
+	f.Inputs = inputs
 	for _, d := range ds {
 		pos := p.FileSet.PositionFor(d.Pos, false)
 		c := Condition{Key: Key{p.Path, f.Decl.Name.Name, pos.Filename, pos.Offset}, Directive: d, Position: pos}
 		expr, err := contract.Parse(d.Expr, d.ExprPos, p.FileSet)
 		if err == nil && issue == nil {
-			c.Checked, err = contract.Check(expr, contract.Directive(d.Kind), f.Signature, p.FileSet)
+			c.Checked, err = contract.CheckInScope(expr, contract.Directive(d.Kind), f.Signature, p.FileSet, scope)
 		}
 		if err != nil {
 			problem := Diagnostic{p.Path, pos, err.Error()}
@@ -185,7 +221,7 @@ func (f *Function) collect(ds []directive.Directive) {
 	}
 	var call *ast.Ident
 	if issue == nil {
-		issue = subset.Check(f.Decl, p.TypesInfo, p.FileSet)
+		issue = subset.Body(f.Decl, p.TypesInfo, p.FileSet)
 	} else {
 		call = subset.FirstSelectorCall(f.Decl.Body, p.TypesInfo)
 	}

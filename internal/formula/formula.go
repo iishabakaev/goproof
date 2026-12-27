@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/iishabakaev/goproof/internal/contract"
+	"github.com/iishabakaev/goproof/internal/subset"
 	"github.com/iishabakaev/goproof/internal/targets"
 )
 
@@ -22,6 +23,7 @@ import (
 type Symbol struct {
 	Name string
 	Bits int
+	Kind types.BasicKind
 }
 
 func (s Symbol) declaration(linear bool) string {
@@ -37,13 +39,14 @@ func (s Symbol) declaration(linear bool) string {
 
 type Encoder struct {
 	Header string   // input declarations and domain, the solver sets the logic
-	Inputs []Symbol // signature order
+	Inputs []Symbol // scalar leaves in fn.Inputs order
 	Output Symbol
 	P      string // conjunction of requires
 
 	fn            targets.Function
 	width         int
-	names         map[types.Object]Symbol
+	names         map[subset.Place]Symbol
+	strings       stringTable
 	linear        bool
 	half, modulus string
 }
@@ -69,35 +72,43 @@ func newEncoder(ctx context.Context, fn targets.Function, width int, linear bool
 	if fn.Status != targets.Ready {
 		return nil, fmt.Errorf("function is not ready")
 	}
-	e := &Encoder{fn: fn, width: width, names: make(map[types.Object]Symbol), linear: linear}
+	e := &Encoder{fn: fn, width: width, names: make(map[subset.Place]Symbol), linear: linear}
+	if err := e.collectStrings(ctx); err != nil {
+		return nil, err
+	}
 	if linear {
 		e.half = new(big.Int).Lsh(big.NewInt(1), uint(width-1)).String()
 		e.modulus = new(big.Int).Lsh(big.NewInt(1), uint(width)).String()
 	}
-	symbol := func(name string, v *types.Var) Symbol {
-		s := Symbol{Name: name}
-		if v.Type() == types.Typ[types.Int] {
+	symbol := func(name string, kind types.BasicKind) Symbol {
+		s := Symbol{Name: name, Kind: kind}
+		switch kind {
+		case types.Int:
 			s.Bits = width
+		case types.String:
+			s.Bits = e.strings.width()
 		}
 		return s
 	}
 	var b strings.Builder
-	for v := range fn.Signature.Params().Variables() {
+	for _, leaf := range fn.Inputs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		s := symbol("arg"+strconv.Itoa(len(e.Inputs)), v)
+		s := symbol("arg"+strconv.Itoa(len(e.Inputs)), leaf.Kind)
 		e.Inputs = append(e.Inputs, s)
-		e.names[v] = s
+		e.names[leaf.Place] = s
 		b.WriteString(s.declaration(linear))
-		if linear && s.Bits != 0 {
+		if s.Kind == types.String {
+			b.WriteString(e.stringDomain(s))
+		} else if linear && s.Kind == types.Int {
 			fmt.Fprintf(&b, "(assert (and (<= (- %s) %s) (< %s %s)))\n", e.half, s.Name, s.Name, e.half)
 		}
 	}
 	e.Header = b.String()
 	result := fn.Signature.Results().At(0)
-	e.Output = symbol("out", result)
-	e.names[result] = e.Output
+	e.Output = symbol("out", subset.Kind(result.Type()))
+	e.names[subset.Place{Root: result}] = e.Output
 	parts := make([]string, 0, len(fn.Requires))
 	for _, r := range fn.Requires {
 		p, err := e.condition(ctx, r.Checked)
@@ -143,7 +154,7 @@ func (e *Encoder) Return(ctx context.Context, x ast.Expr) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if t.bits != e.Output.Bits {
+	if t.bits != e.Output.Bits || subset.Kind(e.fn.Package.TypesInfo.TypeOf(x)) != e.Output.Kind {
 		return "", fmt.Errorf("wrong return sort")
 	}
 	return e.Output.declaration(e.linear) + "(assert (= " + e.Output.Name + " " + t.text + "))\n", nil
@@ -200,6 +211,27 @@ func (t term) extend(bits int) string {
 	return fmt.Sprintf("((_ sign_extend %d) %s)", bits-t.bits, t.text)
 }
 
+// Input is a checked decimal literal or go/constant's exact signed decimal.
+func (e *Encoder) exactInteger(decimal string) (term, error) {
+	digits, negative := strings.CutPrefix(decimal, "-")
+	if e.linear {
+		if negative {
+			return term{"(- " + digits + ")", e.width}, nil
+		}
+		return term{digits, e.width}, nil
+	}
+	// 10^d < 2^(4d), plus a sign bit.
+	if len(digits) > (math.MaxInt-1)/4 {
+		return term{}, fmt.Errorf("literal width overflow")
+	}
+	bits := 4*len(digits) + 1
+	text := "(_ bv" + digits + " " + strconv.Itoa(bits) + ")"
+	if negative {
+		text = "(bvneg " + text + ")"
+	}
+	return term{text, bits}, nil
+}
+
 // A nil condition selects Go semantics. Fold the entire constant subtree
 // before looking at its children, which need not fit the target int.
 func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (term, error) {
@@ -219,8 +251,14 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 			return term{}, fmt.Errorf("untyped Go expression")
 		}
 		if v := tv.Value; v != nil {
-			if v.Kind() == constant.Bool {
+			switch v.Kind() {
+			case constant.Bool:
 				return term{v.ExactString(), 0}, nil
+			case constant.String:
+				return e.stringTerm(constant.StringVal(v))
+			case constant.Int:
+			default:
+				return term{}, fmt.Errorf("unsupported Go constant")
 			}
 			n, ok := constant.Int64Val(v)
 			if !ok || n < math.MinInt64>>(64-e.width) || n > math.MaxInt64>>(64-e.width) {
@@ -234,25 +272,32 @@ func (e *Encoder) expr(ctx context.Context, x ast.Expr, c *contract.Condition) (
 		}
 	}
 	switch n := x.(type) {
-	case *ast.Ident:
-		obj := uses[n]
-		if s, ok := e.names[obj]; ok {
+	case *ast.Ident, *ast.SelectorExpr:
+		place, obj := subset.Resolve(n, uses)
+		if s, ok := e.names[place]; ok {
 			return term{s.Name, s.Bits}, nil
 		}
-		if obj == types.Universe.Lookup("true") || obj == types.Universe.Lookup("false") {
-			return term{obj.Name(), 0}, nil
+		if obj != nil && c != nil {
+			v := obj.Val()
+			switch v.Kind() {
+			case constant.Bool:
+				return term{v.ExactString(), 0}, nil
+			case constant.String:
+				return e.stringTerm(constant.StringVal(v))
+			case constant.Int:
+				return e.exactInteger(v.ExactString())
+			}
 		}
 	case *ast.BasicLit:
 		if c != nil {
-			if e.linear {
-				return term{n.Value, e.width}, nil
+			if n.Kind == token.STRING {
+				s, err := strconv.Unquote(n.Value)
+				if err != nil {
+					return term{}, err
+				}
+				return e.stringTerm(s)
 			}
-			// Parse accepts only decimal digits. 10^d < 2^(4d), plus a sign bit.
-			if len(n.Value) > (math.MaxInt-1)/4 {
-				return term{}, fmt.Errorf("literal width overflow")
-			}
-			bits := 4*len(n.Value) + 1
-			return term{"(_ bv" + n.Value + " " + strconv.Itoa(bits) + ")", bits}, nil
+			return e.exactInteger(n.Value)
 		}
 	case *ast.ParenExpr:
 		return e.expr(ctx, n.X, c)

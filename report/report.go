@@ -91,6 +91,10 @@ type Function struct {
 	Diagnostics []Diagnostic `json:"diagnostics"`
 	Requires    []Condition  `json:"requires"`
 	Goals       []Goal       `json:"goals"`
+
+	// ExternalConstants means a directive depends on constants outside
+	// the signature whose definitions are unavailable to offline comparison.
+	ExternalConstants bool `json:"externalConstants,omitempty"`
 }
 
 // Signature describes the inputs and single named result of a function.
@@ -138,19 +142,22 @@ type Goal struct {
 }
 
 // Witness describes a confirmed counterexample, including the branch decisions
-// in execution order. Result is a bool or a signed decimal string for an int.
+// in execution order. Result uses the scalar representation of [Input].
 type Witness struct {
 	Inputs    []Input  `json:"inputs"`
 	Branches  []Branch `json:"branches"`
 	ReturnPos Position `json:"returnPos"`
-	Result    any      `json:"result"` // bool or signed decimal string
+	Result    any      `json:"result"`
 }
 
 // Input gives the value of one parameter in a counterexample.
-// Value is a bool or a signed decimal string for an int.
+// Value is a bool, a signed decimal string for an int, or a quoted Go
+// string literal (decode with strconv.Unquote to recover the original bytes).
+// Structures use []Input in field declaration order, recursively. In JSON
+// these are arrays of {name, value} objects.
 type Input struct {
 	Name  string `json:"name"`
-	Value any    `json:"value"` // bool or signed decimal string
+	Value any    `json:"value"`
 }
 
 // Branch records whether the condition of an if statement evaluated to true.

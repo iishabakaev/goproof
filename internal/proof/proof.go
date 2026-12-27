@@ -31,7 +31,7 @@ type Query struct {
 	Goal      targets.Key
 	PathIndex int // zero-based, in paths.Walk order
 	Formula   string
-	Variables []solver.Variable // read-only, inputs in signature order then output
+	Variables []solver.Variable // read-only, input leaves in declaration order then output
 }
 
 // Solve must observe the supplied context and use solver.Query's response
@@ -178,7 +178,7 @@ func checkQueries(ctx context.Context, f targets.Function, e *formula.Encoder, b
 				pair.Status, pair.Reason = Open, a.Reason
 			case solver.Sat:
 				pair.Status = Candidate
-				pair.Candidate, err = candidate(ctx, pair, vars, a.Values)
+				pair.Candidate, err = candidate(ctx, pair, e, a.Values)
 				if err != nil {
 					return result.stop(err)
 				}

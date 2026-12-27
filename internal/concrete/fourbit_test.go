@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/iishabakaev/goproof/internal/subset"
 	"github.com/iishabakaev/goproof/internal/testdata/fourbit"
 )
 
@@ -36,9 +37,9 @@ func TestFourBit(t *testing.T) {
 					!slices.Equal(got.Requires, row.Requires) || !slices.Equal(got.Ensures, row.Goals) {
 					t.Fatalf("w=4 %s%v: want %v branch=%t return=%v requires=%v ensures=%v, got %+v (%v)", ex.Name, row.Inputs, row.Result, row.Taken, ret, row.Requires, row.Goals, got, err)
 				}
-				vars := map[types.Object]operand{f.Signature.Results().At(0): asOperand(got.Result)}
+				vars := map[subset.Place]operand{{Root: f.Signature.Results().At(0)}: asOperand(got.Result)}
 				for i, v := range in {
-					vars[f.Signature.Params().At(i)] = asOperand(v)
+					vars[f.Inputs[i].Place] = asOperand(v)
 				}
 				for _, x := range expressions {
 					e := evaluator{ctx: t.Context(), vars: vars}
@@ -64,7 +65,7 @@ func TestFourBit(t *testing.T) {
 
 func asOperand(v Value) operand {
 	if v.Kind == types.Int {
-		return operand{n: big.NewInt(v.Int)}
+		return operand{kind: types.Int, n: big.NewInt(v.Int)}
 	}
-	return operand{b: v.Bool}
+	return boolean(v.Bool)
 }

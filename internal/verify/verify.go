@@ -64,8 +64,9 @@ func CheckAll(ctx context.Context, functions []targets.Function, budget time.Dur
 }
 
 // CheckAll also reuses completed local proofs from earlier passes of this
-// analyzer. Identical functions in one batch share a successful check even
-// for a nil cache. Other outcomes need their own diagnostics and budget.
+// analyzer. Self-contained functions with identical proof keys can share
+// a successful check within one batch even with a nil cache. Dependencies
+// outside the function, and other outcomes, require separate checks.
 func (c *Cache) CheckAll(ctx context.Context, functions []targets.Function, budget time.Duration, solve proof.Solve) []Result {
 	var results []Result
 	for _, f := range functions {

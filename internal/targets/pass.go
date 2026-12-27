@@ -60,6 +60,19 @@ func FromPass(pass *analysis.Pass) (Report, error) {
 		if tree.Name.Name != pass.Pkg.Name() {
 			return Report{}, fmt.Errorf("%s: unexpected package %s", name, tree.Name.Name)
 		}
+		// A package-only fallback is safe only without visible imports.
+		scope := pass.TypesInfo.Scopes[tree]
+		if scope != nil && scope.Parent() != pass.Pkg.Scope() {
+			return Report{}, fmt.Errorf("%s: wrong file scope", name)
+		}
+		for _, spec := range tree.Imports {
+			if spec.Name != nil && spec.Name.Name == "_" {
+				continue
+			}
+			if scope == nil {
+				return Report{}, fmt.Errorf("%s: incomplete file scope", name)
+			}
+		}
 		for _, decl := range tree.Decls {
 			if fn, ok := decl.(*ast.FuncDecl); ok && !typedFunction(pass, fn) {
 				return Report{}, fmt.Errorf("%s: incomplete type information for %s", name, fn.Name)
@@ -102,40 +115,98 @@ func typedFunction(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 	if obj == nil || obj.Pkg() != pass.Pkg || obj.Pos() != fn.Name.Pos() || obj.Type() == nil {
 		return false
 	}
+	sig, ok := obj.Type().(*types.Signature)
+	if !ok || sig == nil {
+		return false
+	}
 	if fn.Doc == nil {
 		return true
 	}
-	for _, fields := range []*ast.FieldList{fn.Type.Params, fn.Type.Results} {
+	for i, fields := range []*ast.FieldList{fn.Type.Params, fn.Type.Results} {
+		tuple := []*types.Tuple{sig.Params(), sig.Results()}[i]
+		if fields.NumFields() != tuple.Len() {
+			return false
+		}
 		if fields == nil {
 			continue
 		}
+		index := 0
 		for _, field := range fields.List {
-			if id, ok := ast.Unparen(field.Type).(*ast.Ident); ok && info.Uses[id] == nil {
-				return false
-			}
-			for _, name := range field.Names {
-				if info.Defs[name] == nil {
+			switch t := ast.Unparen(field.Type).(type) {
+			case *ast.Ident:
+				if info.Uses[t] == nil {
 					return false
 				}
+			case *ast.SelectorExpr:
+				if info.Uses[t.Sel] == nil {
+					return false
+				}
+				if id, ok := t.X.(*ast.Ident); ok {
+					pkg, ok := info.Uses[id].(*types.PkgName)
+					if !ok || pkg.Imported() == nil {
+						return false
+					}
+				}
+			}
+			if len(field.Names) == 0 {
+				index++
+			}
+			for _, name := range field.Names {
+				if info.Defs[name] != tuple.At(index) {
+					return false
+				}
+				index++
 			}
 		}
 	}
 	if fn.Body == nil {
 		return true
 	}
-	ok := true
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
+	ok = true
+	// Losing the value of a folded expression can turn an unbounded
+	// intermediate into a wrapping operation in both encoders.
+	typed := func(x ast.Expr, mustFold bool) bool {
+		tv := info.Types[x]
+		return tv.Type != nil && (!mustFold || tv.Value != nil)
+	}
+	constant := func(x ast.Expr) bool { return info.Types[x].Value != nil }
+	var visit func(ast.Node) bool
+	visit = func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.BlockStmt, *ast.IfStmt, *ast.ReturnStmt:
 			return ok
+		case *ast.SelectorExpr:
+			obj := info.Uses[x.Sel]
+			_, isConst := obj.(*types.Const)
+			ok = ok && obj != nil && typed(x, isConst)
+			if id, isID := x.X.(*ast.Ident); isID {
+				if pkg, isPkg := info.Uses[id].(*types.PkgName); isPkg {
+					ok = ok && pkg.Imported() != nil && pkg.Imported().Scope().Lookup(x.Sel.Name) == obj
+					return false
+				}
+			}
+			sel := info.Selections[x]
+			ok = ok && sel != nil && sel.Obj() == obj
+			if ok {
+				ast.Inspect(x.X, visit)
+			}
+			return false
 		case *ast.Ident:
-			ok = ok && info.Uses[x] != nil && info.Types[x].Type != nil
-		case *ast.BasicLit, *ast.ParenExpr, *ast.UnaryExpr, *ast.BinaryExpr:
-			ok = ok && info.Types[n.(ast.Expr)].Type != nil
+			_, isConst := info.Uses[x].(*types.Const)
+			ok = ok && info.Uses[x] != nil && typed(x, isConst)
+		case *ast.BasicLit:
+			ok = ok && typed(x, true)
+		case *ast.ParenExpr:
+			ok = ok && typed(x, constant(x.X))
+		case *ast.UnaryExpr:
+			ok = ok && typed(x, constant(x.X))
+		case *ast.BinaryExpr:
+			ok = ok && typed(x, constant(x.X) && constant(x.Y))
 		default:
 			return false
 		}
 		return ok
-	})
+	}
+	ast.Inspect(fn.Body, visit)
 	return ok
 }
