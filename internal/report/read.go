@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -15,6 +17,9 @@ func readDocument(data []byte) (Document, error) {
 	var d Document
 	if !utf8.Valid(data) {
 		return d, fmt.Errorf("invalid UTF-8")
+	}
+	if err := checkSurrogates(data); err != nil {
+		return d, err
 	}
 	if err := json.Unmarshal(data, &d); err != nil {
 		return d, err
@@ -27,6 +32,37 @@ func readDocument(data []byte) (Document, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	return d, checkShape(dec, reflect.TypeFor[Document](), "")
+}
+
+// encoding/json silently replaces unpaired UTF-16 surrogates with U+FFFD.
+// Check the original escapes before decoding, leaving JSON syntax to Unmarshal.
+func checkSurrogates(data []byte) error {
+	unit := func(b []byte) rune {
+		if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+			return -1
+		}
+		n, err := strconv.ParseUint(string(b[2:6]), 16, 16)
+		if err != nil {
+			return -1
+		}
+		return rune(n)
+	}
+	for i := 0; i < len(data); {
+		if data[i] != '\\' {
+			i++
+			continue
+		}
+		first := unit(data[i:])
+		if !utf16.IsSurrogate(first) {
+			i += 2 // skip the escaped character, including a literal backslash
+			continue
+		}
+		if utf16.DecodeRune(first, unit(data[i+6:])) == utf8.RuneError {
+			return fmt.Errorf("unpaired UTF-16 surrogate at byte %d", i+1)
+		}
+		i += 12 // two adjacent \uXXXX escapes
+	}
+	return nil
 }
 
 // Walk the already type-checked input against the v1 tags. Only signature

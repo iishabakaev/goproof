@@ -46,6 +46,32 @@ func expectComparison(t *testing.T, base, head []byte, code int, want ...string)
 func TestCompareStrictInput(t *testing.T) {
 	base := compareData(t, compareFixture(t))
 	expectComparison(t, base, base, 0, "scope unchanged")
+	t.Run("UTF16", func(t *testing.T) {
+		d := compareFixture(t)
+		f := &d.Packages[0].Functions[1]
+		f.Signature.Inputs[0].Type, f.Signature.Result.Type = "string", "string"
+		f.Goals[0].Expr = `r == "�"`
+		valid := compareData(t, d)
+		replace := func(text string) []byte {
+			return []byte(strings.Replace(string(valid), "�", text, 1))
+		}
+		for _, bad := range []string{`\ud800`, `\udbff`, `\uDC00`, `\uDfff`, `\ud800\ud800`,
+			`\udc00\ud800`, `\ud800x\udc00`, `\ud800\u0041`, `\ud800\\udc00`, `\ud800\udc00\udc00`} {
+			t.Run(bad, func(t *testing.T) {
+				expectComparison(t, valid, replace(bad), 3, "HEAD:", "surrogate")
+				expectComparison(t, replace(bad), valid, 3, "BASE:", "surrogate")
+			})
+		}
+		expectComparison(t, valid, replace(`\ufffd`), 0)
+		expectComparison(t, replace("😀"), replace(`\uD83d\ude00`), 0)
+		expectComparison(t, replace("\U00010000\U0010ffff"), replace(`\ud800\udc00\uDBFF\uDFFF`), 0)
+		// In a Go raw string these are six literal characters. JSON
+		// escapes the backslash, so there is no UTF-16 escape to validate.
+		f.Goals[0].Expr = "r == `\\ud800`"
+		escaped := compareData(t, d)
+		expectComparison(t, escaped, escaped, 0)
+		expectComparison(t, valid, escaped, 1, "ensures")
+	})
 	for _, tc := range []struct{ old, now string }{
 		{`"schema":1`, `"schema":2`},
 		{`"schema":1`, `"schema":1,"schema":1`},
